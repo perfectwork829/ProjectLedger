@@ -22,6 +22,8 @@ import {
 import { PERSONNEL_SEARCH_COLUMNS } from '@/lib/supabaseSearch';
 import { filterItemsBySearch } from '@/lib/clientSearch';
 import FileUpload from '@/components/FileUpload';
+import ProfilePhotosEditor from '@/components/ProfilePhotosEditor';
+import { normalizeProfilePhotoState } from '@/lib/profilePhotos';
 import PhoneInput from '@/components/PhoneInput';
 import { IdentityDocumentsEditor, IdentityDocumentsGallery } from '@/components/IdentityDocumentsFields';
 import { useToast } from '@/hooks/use-toast';
@@ -44,6 +46,8 @@ interface Personnel {
   last_name: string;
   sex: string | null;
   profile_photo_url: string | null;
+  /** All profile photos; `profile_photo_url` is the frontend display photo. */
+  profile_photos: unknown;
   country: string | null;
   address: string | null;
   timezone: string | null;
@@ -253,7 +257,9 @@ const availColor: Record<string, string> = {
 const emptyForm = {
   role: 'developer', title: '', first_name: '', middle_name: '', last_name: '',
   sex: '',
-  profile_photo_url: '', country: '', address: '', timezone: '',
+  profile_photo_url: '',
+  profile_photos: [] as string[],
+  country: '', address: '', timezone: '',
   phone_number: '', telegram: '', whatsapp: '', discord_id: '', email: '', teams: '',
   other_communication: '', linkedin_url: '', github_url: '',
   personal_site_url: '', portfolio_url: '', instagram_url: '',
@@ -771,7 +777,11 @@ export default function AdminPersonnel() {
     setEditingId(p.id);
     setForm({
       role: p.role, title: p.title || '', first_name: p.first_name, middle_name: p.middle_name || '',
-      last_name: p.last_name, sex: p.sex || '', profile_photo_url: p.profile_photo_url || '',
+      last_name: p.last_name, sex: p.sex || '',
+      ...(() => {
+        const photos = normalizeProfilePhotoState(p.profile_photos, p.profile_photo_url);
+        return { profile_photo_url: photos.displayUrl, profile_photos: photos.photos };
+      })(),
       country: p.country || '', address: p.address || '', timezone: p.timezone || '',
       phone_number: p.phone_number || '', telegram: p.telegram || '',
       whatsapp: p.whatsapp || '', discord_id: p.discord_id || '', email: p.email || '', teams: p.teams || '',
@@ -852,7 +862,9 @@ export default function AdminPersonnel() {
     const payload = {
       role: form.role, title: (roleIsForJob ? (profileBlocks[0]?.title || profileTitles[0] || form.title) : form.title) || null, first_name: form.first_name,
       middle_name: form.middle_name || null, last_name: form.last_name,
-      sex: form.sex || null, profile_photo_url: form.profile_photo_url || null,
+      sex: form.sex || null,
+      profile_photo_url: form.profile_photo_url || null,
+      profile_photos: Array.isArray(form.profile_photos) ? form.profile_photos : [],
       country: form.country || null, address: form.address || null,
       timezone: form.timezone || null, phone_number: form.phone_number || null,
       telegram: form.telegram || null, whatsapp: form.whatsapp || null,
@@ -1006,6 +1018,23 @@ export default function AdminPersonnel() {
                 <h2 className="text-3xl font-bold text-foreground">{fullName}</h2>
                 {p.good_fit && <span title="Good Fit"><ThumbsUp className="h-5 w-5 text-emerald-500" /></span>}
               </div>
+              {(() => {
+                const gallery = normalizeProfilePhotoState(p.profile_photos, p.profile_photo_url).photos;
+                if (gallery.length <= 1) return null;
+                return (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {gallery.map((url) => (
+                      <img
+                        key={url}
+                        src={url}
+                        alt=""
+                        className={`h-12 w-12 rounded-md border object-cover ${url === p.profile_photo_url ? 'ring-2 ring-primary' : ''}`}
+                        title={url === p.profile_photo_url ? 'Display photo' : 'Profile photo'}
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
             {isDeveloperForJob ? (
               profileBlocks.length > 0 ? (
                 <div className="mt-1 flex flex-wrap gap-1">
@@ -1372,10 +1401,14 @@ export default function AdminPersonnel() {
                   <input type="checkbox" checked={form.good_fit} onChange={(e) => set('good_fit', e.target.checked)} className="rounded" />
                   <Label className="flex items-center gap-2 cursor-pointer"><ThumbsUp className="h-4 w-4 text-emerald-500" /> Mark as Good Fit</Label>
                 </div>
-                <div className="space-y-2">
-                  <Label>Profile Photo</Label>
-                  <FileUpload value={form.profile_photo_url} onChange={(url) => set('profile_photo_url', url)} folder="personnel-photos" label="Upload Photo" />
-                </div>
+                <ProfilePhotosEditor
+                  photos={Array.isArray(form.profile_photos) ? (form.profile_photos as string[]) : []}
+                  displayUrl={form.profile_photo_url}
+                  folder="personnel-photos"
+                  onChange={({ photos, displayUrl }) =>
+                    setForm((prev) => ({ ...prev, profile_photos: photos, profile_photo_url: displayUrl }))
+                  }
+                />
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <CountrySelect
                     label="Country"

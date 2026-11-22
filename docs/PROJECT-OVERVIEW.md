@@ -147,8 +147,8 @@ Both share the same data model; RLS is the real tenancy boundary.
 |--------|------------------------|-------------|
 | Task pool | `taskPool.ts`, `taskPoolFinance.ts`, `taskPoolAccrual*`, `taskPoolStatusTransitions.ts` | `task_pool_items`, screenshots, source_files, chat, subtasks, `task_pool_accrual_periods` |
 | Projects | `projects.ts` | `projects`, `project_*` (+ promote RPC) |
-| Clients | `clientSearch.ts` | `clients` |
-| Personnel | `personnelProfileBlocks.ts`, `identityDocuments.ts` | `personnel` |
+| Clients | `clientSearch.ts`, `profilePhotos.ts` | `clients` (`profile_photos` gallery + `profile_photo_url` display) |
+| Personnel | `personnelProfileBlocks.ts`, `identityDocuments.ts`, `profilePhotos.ts` | `personnel` (same profile photo pattern) |
 | Freelancing accounts | `accountPlatforms.ts` | `freelancing_accounts` |
 | Payments | `payments.ts`, `paymentAccounts.ts`, `paymentAccountModel.ts` | `payment_entries`, `payment_accounts` |
 | Job interviews | `jobInterviews.ts`, stages/pipeline/seed libs | `job_interviews`, stages, screenshots |

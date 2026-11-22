@@ -21,6 +21,8 @@ import {
   Star, X, Copy, ThumbsUp, Globe, DollarSign, Building, Languages, Images, StickyNote,
 } from 'lucide-react';
 import FileUpload from '@/components/FileUpload';
+import ProfilePhotosEditor from '@/components/ProfilePhotosEditor';
+import { normalizeProfilePhotoState } from '@/lib/profilePhotos';
 import PhoneInput from '@/components/PhoneInput';
 import { IdentityDocumentsEditor, IdentityDocumentsGallery } from '@/components/IdentityDocumentsFields';
 import { useToast } from '@/hooks/use-toast';
@@ -47,6 +49,8 @@ interface Client {
   last_name: string;
   sex: string | null;
   profile_photo_url: string | null;
+  /** All profile photos; `profile_photo_url` is the frontend display photo. */
+  profile_photos: unknown;
   company_name: string | null;
   industry: string | null;
   country: string | null;
@@ -245,7 +249,9 @@ const statusColor: Record<string, string> = {
 const emptyForm = {
   client_type: 'individual', title: '', first_name: '', middle_name: '', last_name: '',
   sex: '',
-  profile_photo_url: '', company_name: '', industry: '',
+  profile_photo_url: '',
+  profile_photos: [] as string[],
+  company_name: '', industry: '',
   country: '', address: '', timezone: '',
   phone_number: '', telegram: '', whatsapp: '', discord_id: '', email: '', teams: '',
   other_communication: '', linkedin_url: '', github_url: '',
@@ -476,7 +482,11 @@ export default function AdminClients() {
     setEditingId(c.id);
     setForm({
       client_type: c.client_type, title: c.title || '', first_name: c.first_name, middle_name: c.middle_name || '',
-      last_name: c.last_name, sex: c.sex || '', profile_photo_url: c.profile_photo_url || '',
+      last_name: c.last_name, sex: c.sex || '',
+      ...(() => {
+        const photos = normalizeProfilePhotoState(c.profile_photos, c.profile_photo_url);
+        return { profile_photo_url: photos.displayUrl, profile_photos: photos.photos };
+      })(),
       company_name: c.company_name || '', industry: c.industry || '',
       country: c.country || '', address: c.address || '', timezone: c.timezone || '',
       phone_number: c.phone_number || '', telegram: c.telegram || '',
@@ -523,7 +533,9 @@ export default function AdminClients() {
     const payload = {
       client_type: form.client_type, title: form.title || null, first_name: form.first_name,
       middle_name: form.middle_name || null, last_name: form.last_name,
-      sex: form.sex || null, profile_photo_url: form.profile_photo_url || null,
+      sex: form.sex || null,
+      profile_photo_url: form.profile_photo_url || null,
+      profile_photos: Array.isArray(form.profile_photos) ? form.profile_photos : [],
       company_name: form.company_name || null, industry: form.industry || null,
       country: form.country || null, address: form.address || null,
       timezone: form.timezone || null, phone_number: form.phone_number || null,
@@ -688,6 +700,23 @@ export default function AdminClients() {
                 {c.working_type && <Badge variant="outline"><Building className="h-3 w-3 mr-1" />{c.working_type === 'agency' ? 'Agency' : 'Individual'}</Badge>}
                 {c.timezone && <Badge variant="outline"><Globe className="h-3 w-3 mr-1" />{c.timezone}</Badge>}
               </div>
+              {(() => {
+                const gallery = normalizeProfilePhotoState(c.profile_photos, c.profile_photo_url).photos;
+                if (gallery.length <= 1) return null;
+                return (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {gallery.map((url) => (
+                      <img
+                        key={url}
+                        src={url}
+                        alt=""
+                        className={`h-12 w-12 rounded-md border object-cover ${url === c.profile_photo_url ? 'ring-2 ring-primary' : ''}`}
+                        title={url === c.profile_photo_url ? 'Display photo' : 'Profile photo'}
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           </div>
           <div className="flex gap-2">
@@ -948,7 +977,14 @@ export default function AdminClients() {
                   <input type="checkbox" checked={form.good_fit} onChange={(e) => set('good_fit', e.target.checked)} className="rounded" />
                   <Label className="flex items-center gap-2 cursor-pointer"><ThumbsUp className="h-4 w-4 text-emerald-500" /> Mark as Good Fit</Label>
                 </div>
-                <div className="space-y-2"><Label>Profile Photo</Label><FileUpload value={form.profile_photo_url} onChange={(url) => set('profile_photo_url', url)} folder="client-photos" label="Upload Photo" /></div>
+                <ProfilePhotosEditor
+                  photos={Array.isArray(form.profile_photos) ? (form.profile_photos as string[]) : []}
+                  displayUrl={form.profile_photo_url}
+                  folder="client-photos"
+                  onChange={({ photos, displayUrl }) =>
+                    setForm((prev) => ({ ...prev, profile_photos: photos, profile_photo_url: displayUrl }))
+                  }
+                />
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <CountrySelect
                     label="Country"
