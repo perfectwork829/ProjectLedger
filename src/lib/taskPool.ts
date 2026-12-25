@@ -95,6 +95,10 @@ export interface TaskPoolItemRecord {
   tags_csv: string | null;
   main_stack: string | null;
   task_source: string | null;
+  /** `client` freelance delivery, or `ai_platform` accepted AI training work. */
+  work_kind?: 'client' | 'ai_platform' | string | null;
+  /** Domain role for AI platform tasks (programming, law, chemistry, …). */
+  project_role?: string | null;
   client_id: string | null;
   client_name_override: string | null;
   client_country: string | null;

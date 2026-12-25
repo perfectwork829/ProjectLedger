@@ -75,6 +75,7 @@ export const FREELANCING_ACCOUNT_SEARCH_COLUMNS = [
   'github_url',
   'profile_url',
   'portfolio_url',
+  'recovery_email',
 ] as const;
 
 /** `useful_links` — text fields (not JSON `links`). */

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -34,7 +34,18 @@ import FileUpload from '@/components/FileUpload';
 import PhoneInput from '@/components/PhoneInput';
 import ImageGalleryUpload from '@/components/ImageGalleryUpload';
 import { useToast } from '@/hooks/use-toast';
-import { isFreelancerPlatform, parseScreenshotUrls, isLikelyImageUrl } from '@/lib/accountPlatforms';
+import {
+  ACCOUNT_PLATFORM_DISPLAY,
+  AI_PLATFORM_OPTIONS,
+  formatAccountCreatedOn,
+  isAiPlatform,
+  isFreelancerPlatform,
+  isProfileAccountPlatform,
+  isUnitedStatesCountry,
+  maskSsn,
+  parseScreenshotUrls,
+  isLikelyImageUrl,
+} from '@/lib/accountPlatforms';
 import { PAYMENT_PROVIDER_OPTIONS, paymentProviderLabel } from '@/lib/paymentAccounts';
 import {
   emptyPaymentAccountForm,
@@ -51,6 +62,13 @@ import { canonicalCountryNameOrLegacy } from '@/lib/countries';
 import { canonicalTimezoneOrLegacy, suggestedTimezoneForCountry } from '@/lib/timezones';
 import { FREELANCING_ACCOUNT_SEARCH_COLUMNS } from '@/lib/supabaseSearch';
 import { filterItemsBySearch } from '@/lib/clientSearch';
+
+function accountSaveErrorMessage(message: string): string {
+  if (/account_photo_url|recovery_email|\bssn\b|account_created_on/i.test(message)) {
+    return `${message} Apply supabase/migrations/20261225120000_ai_platform_accounts_and_tasks.sql in the Supabase SQL editor, then save again.`;
+  }
+  return message;
+}
 
 export interface FreelancingAccount {
   id: string;
@@ -100,6 +118,10 @@ export interface FreelancingAccount {
   backup_codes: string | null;
   authenticator_enabled: boolean | null;
   screenshot_urls: string[] | null;
+  account_photo_url: string | null;
+  recovery_email: string | null;
+  ssn: string | null;
+  account_created_on: string | null;
 }
 
 const FREELANCING_PLATFORM_OPTIONS = [
@@ -124,24 +146,7 @@ const GENERIC_ACCOUNT_OPTIONS = [
   { value: 'general', label: 'General (other)' },
 ];
 
-const PLATFORMS: Record<string, { label: string; color: string; icon: string }> = {
-  upwork: { label: 'Upwork', color: 'bg-emerald-500', icon: '💼' },
-  freelancer: { label: 'Freelancer', color: 'bg-blue-500', icon: '🌐' },
-  fiverr: { label: 'Fiverr', color: 'bg-emerald-600', icon: '🎯' },
-  guru: { label: 'Guru', color: 'bg-indigo-500', icon: '🧑‍💻' },
-  toptal: { label: 'Toptal', color: 'bg-violet-500', icon: '⭐' },
-  linkedin: { label: 'LinkedIn', color: 'bg-blue-600', icon: '🔗' },
-  other: { label: 'Other', color: 'bg-muted-foreground', icon: '📋' },
-  gmail: { label: 'Gmail', color: 'bg-red-500', icon: '✉️' },
-  outlook: { label: 'Outlook', color: 'bg-sky-600', icon: '📧' },
-  microsoft_teams: { label: 'Microsoft Teams', color: 'bg-purple-600', icon: '👥' },
-  telegram: { label: 'Telegram', color: 'bg-sky-500', icon: '✈️' },
-  whatsapp: { label: 'WhatsApp', color: 'bg-green-600', icon: '💬' },
-  discord: { label: 'Discord', color: 'bg-indigo-600', icon: '🎮' },
-  github: { label: 'GitHub', color: 'bg-neutral-800', icon: '🐙' },
-  dropbox: { label: 'Dropbox', color: 'bg-blue-700', icon: '📦' },
-  general: { label: 'General', color: 'bg-slate-600', icon: '📌' },
-};
+const PLATFORMS = ACCOUNT_PLATFORM_DISPLAY;
 
 const STATUS_OPTIONS = [
   { value: 'active', label: 'Active' },
@@ -213,11 +218,12 @@ const emptyForm = {
   uploaded_id_card_url: '', disabled_at: '',
   birthday: '', country: '', backup_codes: '', authenticator_enabled: false,
   screenshot_urls: [] as string[],
+  account_photo_url: '', recovery_email: '', ssn: '', account_created_on: '',
 };
 
 type View = 'platforms' | 'list' | 'detail';
 
-type AccountHub = 'categories' | 'freelancing' | 'workspace' | 'payment';
+type AccountHub = 'categories' | 'freelancing' | 'ai' | 'workspace' | 'payment';
 
 type PaymentView = 'list' | 'detail';
 
@@ -263,6 +269,7 @@ export default function AdminAccounts() {
   const [paymentRecords, setPaymentRecords] = useState<PaymentAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [formTab, setFormTab] = useState('basic');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
@@ -270,6 +277,7 @@ export default function AdminAccounts() {
   const [showSecurityAnswer, setShowSecurityAnswer] = useState(false);
   const [showAccountPassword, setShowAccountPassword] = useState(false);
   const [showAnydeskPassword, setShowAnydeskPassword] = useState(false);
+  const [showSsn, setShowSsn] = useState(false);
 
   const [accountHub, setAccountHub] = useState<AccountHub>('categories');
   const [view, setView] = useState<View>('platforms');
@@ -347,6 +355,8 @@ export default function AdminAccounts() {
     setShowSecurityAnswer(false);
     setShowAccountPassword(false);
     setShowAnydeskPassword(false);
+    setShowSsn(false);
+    setFormTab('basic');
     setDialogOpen(true);
   };
 
@@ -382,9 +392,14 @@ export default function AdminAccounts() {
       backup_codes: acc.backup_codes || '',
       authenticator_enabled: acc.authenticator_enabled || false,
       screenshot_urls: parseScreenshotUrls(acc.screenshot_urls),
+      account_photo_url: acc.account_photo_url || '',
+      recovery_email: acc.recovery_email || '',
+      ssn: acc.ssn || '',
+      account_created_on: acc.account_created_on ? acc.account_created_on.slice(0, 10) : '',
     });
     setShowSecret(false); setShowSecurityAnswer(false);
-    setShowAccountPassword(false); setShowAnydeskPassword(false);
+    setShowAccountPassword(false); setShowAnydeskPassword(false); setShowSsn(false);
+    setFormTab('basic');
     setDialogOpen(true);
   };
 
@@ -416,7 +431,7 @@ export default function AdminAccounts() {
       account_password: form.account_password || null,
       payment_account_id: form.payment_account_id && form.payment_account_id !== 'none' ? form.payment_account_id : null,
       verified_status: form.verified_status || false,
-      verified_date: form.verified_date || null, timezone: form.timezone || null,
+      verified_date: form.verified_status && form.verified_date ? form.verified_date : null, timezone: form.timezone || null,
       uploaded_id_card_url: form.uploaded_id_card_url || null,
       disabled_at: form.status === 'disabled' ? (form.disabled_at || new Date().toISOString()) : null,
       birthday: form.birthday?.trim() ? form.birthday.trim() : null,
@@ -424,17 +439,33 @@ export default function AdminAccounts() {
       backup_codes: form.backup_codes?.trim() ? form.backup_codes.trim() : null,
       authenticator_enabled: form.authenticator_enabled,
       screenshot_urls: (form.screenshot_urls as string[]).length > 0 ? (form.screenshot_urls as string[]) : null,
+      account_photo_url: form.account_photo_url || null,
+      recovery_email: form.recovery_email?.trim() ? form.recovery_email.trim() : null,
+      ssn: (accountHub === 'freelancing' || accountHub === 'ai' || isProfileAccountPlatform(form.platform))
+        && isUnitedStatesCountry(form.country)
+        && form.ssn?.trim()
+        ? form.ssn.trim()
+        : null,
+      account_created_on: form.account_created_on?.trim() ? form.account_created_on.trim() : null,
       user_id: user!.id, updated_at: new Date().toISOString(),
     };
 
     if (editingId) {
       const { error } = await supabase.from('freelancing_accounts').update(payload).eq('id', editingId);
-      if (error) toast({ title: 'Update failed', description: error.message, variant: 'destructive' });
-      else toast({ title: 'Account updated' });
+      if (error) {
+        toast({ title: 'Update failed', description: accountSaveErrorMessage(error.message), variant: 'destructive' });
+        setSaving(false);
+        return;
+      }
+      toast({ title: 'Account updated' });
     } else {
       const { error } = await supabase.from('freelancing_accounts').insert(payload);
-      if (error) toast({ title: 'Create failed', description: error.message, variant: 'destructive' });
-      else toast({ title: 'Account created' });
+      if (error) {
+        toast({ title: 'Create failed', description: accountSaveErrorMessage(error.message), variant: 'destructive' });
+        setSaving(false);
+        return;
+      }
+      toast({ title: 'Account created' });
     }
     setSaving(false);
     setDialogOpen(false);
@@ -525,6 +556,7 @@ export default function AdminAccounts() {
       connected_phone: paymentForm.connected_phone || null,
       purchase_way: paymentForm.purchase_way || null,
       credentials_note: paymentForm.credentials_note || null,
+      account_created_on: paymentForm.account_created_on?.trim() ? paymentForm.account_created_on.trim() : null,
       disabled_at,
       user_id: user!.id,
       updated_at: new Date().toISOString(),
@@ -532,12 +564,20 @@ export default function AdminAccounts() {
 
     if (paymentEditingId) {
       const { error } = await supabase.from('payment_accounts').update(payload).eq('id', paymentEditingId);
-      if (error) toast({ title: 'Update failed', description: error.message, variant: 'destructive' });
-      else toast({ title: 'Payment account updated' });
+      if (error) {
+        toast({ title: 'Update failed', description: accountSaveErrorMessage(error.message), variant: 'destructive' });
+        setPaymentSaving(false);
+        return;
+      }
+      toast({ title: 'Payment account updated' });
     } else {
       const { error } = await supabase.from('payment_accounts').insert(payload);
-      if (error) toast({ title: 'Create failed', description: error.message, variant: 'destructive' });
-      else toast({ title: 'Payment account created' });
+      if (error) {
+        toast({ title: 'Create failed', description: accountSaveErrorMessage(error.message), variant: 'destructive' });
+        setPaymentSaving(false);
+        return;
+      }
+      toast({ title: 'Payment account created' });
     }
     setPaymentSaving(false);
     setPaymentDialogOpen(false);
@@ -553,7 +593,10 @@ export default function AdminAccounts() {
 
   const accountsInCategory = useMemo(() => {
     if (accountHub === 'freelancing') return searchFiltered.filter((a) => isFreelancerPlatform(a.platform));
-    if (accountHub === 'workspace') return searchFiltered.filter((a) => !isFreelancerPlatform(a.platform));
+    if (accountHub === 'ai') return searchFiltered.filter((a) => isAiPlatform(a.platform));
+    if (accountHub === 'workspace') {
+      return searchFiltered.filter((a) => !isFreelancerPlatform(a.platform) && !isAiPlatform(a.platform));
+    }
     return [];
   }, [searchFiltered, accountHub]);
 
@@ -603,6 +646,14 @@ export default function AdminAccounts() {
 
   const enterFreelancingHub = () => {
     setAccountHub('freelancing');
+    setView('platforms');
+    setSelectedPlatform(null);
+    setSelectedAccountId(null);
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  };
+
+  const enterAiHub = () => {
+    setAccountHub('ai');
     setView('platforms');
     setSelectedPlatform(null);
     setSelectedAccountId(null);
@@ -660,7 +711,17 @@ export default function AdminAccounts() {
     setPaymentForm((prev) => ({ ...prev, [key]: value }));
 
   const freelancerMode = isFreelancerPlatform(form.platform);
-  const genericMode = form.platform && !freelancerMode;
+  const aiMode = isAiPlatform(form.platform);
+  const profileMode = freelancerMode || aiMode;
+  const identityAccountMode = accountHub === 'freelancing' || accountHub === 'ai' || profileMode;
+  const genericMode = Boolean(form.platform) && !profileMode && !identityAccountMode;
+  const usAccount = isUnitedStatesCountry(form.country);
+  const platformSelectOptions =
+    accountHub === 'ai'
+      ? AI_PLATFORM_OPTIONS
+      : accountHub === 'workspace'
+        ? GENERIC_ACCOUNT_OPTIONS
+        : FREELANCING_PLATFORM_OPTIONS;
 
   // ---- Form Dialog (shared) ----
   const FormDialog = (
@@ -671,7 +732,7 @@ export default function AdminAccounts() {
         </DialogHeader>
         <ScrollArea className="max-h-[calc(85vh-80px)]">
           <div className="px-6 pb-6">
-            <Tabs defaultValue="basic" className="mt-4">
+            <Tabs value={formTab} onValueChange={setFormTab} className="mt-4">
               <TabsList className="grid w-full grid-cols-5">
                 <TabsTrigger value="basic">Basic</TabsTrigger>
                 <TabsTrigger value="profile">Profile</TabsTrigger>
@@ -687,19 +748,10 @@ export default function AdminAccounts() {
                     <Label>Platform *</Label>
                     <Select value={form.platform} onValueChange={(v) => set('platform', v)}>
                       <SelectTrigger><SelectValue placeholder="Select platform" /></SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectLabel>Freelancing platforms</SelectLabel>
-                          {FREELANCING_PLATFORM_OPTIONS.map((p) => (
-                            <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
-                          ))}
-                        </SelectGroup>
-                        <SelectGroup>
-                          <SelectLabel>Accounts & workspace</SelectLabel>
-                          {GENERIC_ACCOUNT_OPTIONS.map((p) => (
-                            <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
-                          ))}
-                        </SelectGroup>
+                      <SelectContent className="max-h-72">
+                        {platformSelectOptions.map((p) => (
+                          <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -708,6 +760,51 @@ export default function AdminAccounts() {
                     <Input value={form.username} onChange={(e) => set('username', e.target.value)} placeholder={freelancerMode ? 'Platform username' : 'Email, phone, or handle'} />
                   </div>
                 </div>
+                <div className="space-y-2">
+                  <Label>Creation date</Label>
+                  <Input type="date" value={form.account_created_on} onChange={(e) => set('account_created_on', e.target.value)} />
+                </div>
+                {identityAccountMode && (
+                  <div className="space-y-2">
+                    <Label>Account photo</Label>
+                    <FileUpload value={form.account_photo_url} onChange={(url) => set('account_photo_url', url)} folder="account-photos" label="Upload account photo" />
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <CountrySelect
+                    label="Country"
+                    value={form.country}
+                    onChange={(country) =>
+                      setForm((prev) => {
+                        const suggested = suggestedTimezoneForCountry(country);
+                        return { ...prev, country, ...(suggested ? { timezone: suggested } : {}) };
+                      })
+                    }
+                  />
+                  <TimezoneSelect label="Timezone" value={form.timezone} onChange={(tz) => set('timezone', tz)} />
+                </div>
+                {identityAccountMode && (
+                  <div className="space-y-2">
+                    <Label>SSN</Label>
+                    {usAccount ? (
+                      <div className="relative">
+                        <Input
+                          type={showSsn ? 'text' : 'password'}
+                          value={form.ssn}
+                          onChange={(e) => set('ssn', e.target.value)}
+                          placeholder="XXX-XX-XXXX"
+                          className="pr-10"
+                          autoComplete="off"
+                        />
+                        <button type="button" onClick={() => setShowSsn(!showSsn)} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
+                          {showSsn ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">Select United States as Country to enter the SSN for this account.</p>
+                    )}
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>Status</Label>
@@ -759,20 +856,7 @@ export default function AdminAccounts() {
                   </div>
                   </>
                 )}
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <CountrySelect
-                    label="Country"
-                    value={form.country}
-                    onChange={(country) =>
-                      setForm((prev) => {
-                        const suggested = suggestedTimezoneForCountry(country);
-                        return { ...prev, country, ...(suggested ? { timezone: suggested } : {}) };
-                      })
-                    }
-                  />
-                  <TimezoneSelect label="Timezone" value={form.timezone} onChange={(tz) => set('timezone', tz)} />
-                </div>
-                {freelancerMode && (
+                {profileMode && (
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>Connected Payment Type</Label>
@@ -807,7 +891,13 @@ export default function AdminAccounts() {
                   </div>
                   <div className="space-y-2">
                     <Label>Verified</Label>
-                    <Select value={form.verified_status ? 'true' : 'false'} onValueChange={(v) => set('verified_status', v === 'true')}>
+                    <Select
+                      value={form.verified_status ? 'true' : 'false'}
+                      onValueChange={(v) => {
+                        const verified = v === 'true';
+                        setForm((prev) => ({ ...prev, verified_status: verified, verified_date: verified ? prev.verified_date : '' }));
+                      }}
+                    >
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="true">Yes</SelectItem>
@@ -816,12 +906,14 @@ export default function AdminAccounts() {
                     </Select>
                   </div>
                 </div>
+                {form.verified_status && (
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>Verified Date</Label>
                     <Input type="date" value={form.verified_date ? form.verified_date.slice(0, 10) : ''} onChange={(e) => set('verified_date', e.target.value || '')} />
                   </div>
                 </div>
+                )}
                 <div className="space-y-2">
                   <Label>Uploaded ID Card</Label>
                   <FileUpload value={form.uploaded_id_card_url} onChange={(url) => set('uploaded_id_card_url', url)} folder="id-cards" label="Upload ID Card" />
@@ -899,14 +991,19 @@ export default function AdminAccounts() {
                   <>
                 <div className="space-y-2"><Label>Portfolio URL</Label><Input value={form.portfolio_url} onChange={(e) => set('portfolio_url', e.target.value)} /></div>
                 <div className="space-y-2"><Label>GitHub URL</Label><Input value={form.github_url} onChange={(e) => set('github_url', e.target.value)} /></div>
-                <div className="space-y-2"><Label>LinkedIn URL</Label><Input value={form.linkedin_url} onChange={(e) => set('linkedin_url', e.target.value)} /></div>
                 <div className="space-y-2"><Label>Profile Screenshot</Label><FileUpload value={form.profile_screenshot_url} onChange={(url) => set('profile_screenshot_url', url)} folder="screenshots" label="Upload Screenshot" /></div>
                   </>
+                )}
+                {identityAccountMode && (
+                  <div className="space-y-2"><Label>LinkedIn URL</Label><Input value={form.linkedin_url} onChange={(e) => set('linkedin_url', e.target.value)} placeholder="https://linkedin.com/in/..." /></div>
                 )}
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2"><Label>Email (login / connected)</Label><Input type="email" value={form.connected_email} onChange={(e) => set('connected_email', e.target.value)} /></div>
                   <div className="space-y-2"><Label>Phone number</Label><PhoneInput value={form.telephone} onChange={(v) => set('telephone', v)} countryHint={form.country} /></div>
                 </div>
+                {identityAccountMode && (
+                  <div className="space-y-2"><Label>Recovery email</Label><Input type="email" value={form.recovery_email} onChange={(e) => set('recovery_email', e.target.value)} /></div>
+                )}
               </TabsContent>
 
               {/* Security Tab */}
@@ -990,6 +1087,10 @@ export default function AdminAccounts() {
             <div className="space-y-2 sm:col-span-2">
               <Label>Label</Label>
               <Input value={paymentForm.label} onChange={(e) => setPay('label', e.target.value)} placeholder="e.g. Main PayPal" />
+            </div>
+            <div className="space-y-2 sm:col-span-2">
+              <Label>Creation date</Label>
+              <Input type="date" value={paymentForm.account_created_on} onChange={(e) => setPay('account_created_on', e.target.value)} />
             </div>
             <div className="space-y-2">
               <Label>Account identifier</Label>
@@ -1140,6 +1241,8 @@ export default function AdminAccounts() {
     const acc = selectedAccount;
     const platformInfo = PLATFORMS[acc.platform] || PLATFORMS.other;
     const accFreelancer = isFreelancerPlatform(acc.platform);
+    const accAi = isAiPlatform(acc.platform);
+    const accProfile = accFreelancer || accAi;
     const galleryShots = parseScreenshotUrls(acc.screenshot_urls);
     const locationParts = [acc.address, acc.city, acc.state, acc.zip].filter(Boolean);
     const fullAddress = locationParts.join(', ');
@@ -1167,7 +1270,10 @@ export default function AdminAccounts() {
               </Button>
             </div>
             {acc.profile_title && <p className="text-base text-foreground/80">{acc.profile_title}</p>}
-            <p className="text-xs text-muted-foreground">Created {new Date(acc.created_at).toLocaleString()}</p>
+            {formatAccountCreatedOn(acc.account_created_on) && (
+              <p className="text-xs text-muted-foreground">Account created {formatAccountCreatedOn(acc.account_created_on)}</p>
+            )}
+            <p className="text-xs text-muted-foreground">Added {new Date(acc.created_at).toLocaleString()}</p>
           </div>
           <div className="flex gap-2">
             <Button size="sm" variant="outline" onClick={() => openEdit(acc)} className="gap-1.5"><Pencil className="h-3.5 w-3.5" />Edit</Button>
@@ -1207,8 +1313,13 @@ export default function AdminAccounts() {
 
         <Separator />
 
+        {accProfile && acc.account_photo_url && (
+          <DetailSection icon={Image} title="Account photo">
+            <img src={acc.account_photo_url} alt="Account photo" className="h-32 w-32 rounded-full border object-cover" />
+          </DetailSection>
+        )}
         {accFreelancer && acc.profile_screenshot_url && <DetailSection icon={Image} title="Profile Screenshot"><img src={acc.profile_screenshot_url} alt="Profile screenshot" className="rounded-lg border max-h-64 object-cover w-full" /></DetailSection>}
-        {!accFreelancer && galleryShots.length > 0 && (
+        {!accProfile && galleryShots.length > 0 && (
           <DetailSection icon={Image} title="Screenshots">
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {galleryShots.map((url, i) => (
@@ -1233,9 +1344,18 @@ export default function AdminAccounts() {
 
         <Separator />
 
-        {(fullAddress || acc.timezone || (accFreelancer && acc.anydesk_id) || acc.country || acc.birthday) && (
+        {(fullAddress || acc.timezone || (accFreelancer && acc.anydesk_id) || acc.country || acc.birthday || (accProfile && acc.ssn)) && (
           <DetailSection icon={MapPin} title={accFreelancer ? 'Location & Access' : 'Location'}>
             <div className="space-y-1">
+              {accProfile && acc.ssn && maskSsn(acc.ssn) && (
+                <div className="flex gap-3 py-1 items-center">
+                  <span className="text-sm font-medium text-muted-foreground min-w-[140px]">SSN</span>
+                  <span className="text-sm text-foreground/80 flex-1 min-w-0 font-mono">{maskSsn(acc.ssn)}</span>
+                  <Button type="button" size="icon" variant="ghost" className="h-7 w-7 shrink-0" onClick={() => void copyText(acc.ssn!, 'SSN')} title="Copy SSN">
+                    <Copy className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              )}
               {formatBirthday(acc.birthday) && (
                 <div className="flex gap-3 py-1 items-center">
                   <span className="text-sm font-medium text-muted-foreground min-w-[140px]">Birthday</span>
@@ -1292,11 +1412,13 @@ export default function AdminAccounts() {
           </DetailSection>
         )}
 
-        {(acc.verified_status || acc.verified_date || acc.uploaded_id_card_url) && (
+        {(acc.verified_status || acc.uploaded_id_card_url) && (
           <DetailSection icon={Shield} title="Verification">
             <div className="space-y-2">
               <InfoRow label="Verified" value={acc.verified_status ? 'Yes' : 'No'} />
-              <InfoRow label="Verified Date" value={acc.verified_date ? new Date(acc.verified_date).toLocaleDateString() : null} />
+              {acc.verified_status && (
+                <InfoRow label="Verified Date" value={acc.verified_date ? new Date(acc.verified_date).toLocaleDateString() : null} />
+              )}
               {acc.uploaded_id_card_url && (
                 <div className="pt-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1343,7 +1465,7 @@ export default function AdminAccounts() {
                 </Button>
               </div>
             )}
-            {accFreelancer && acc.linkedin_url && (
+            {accProfile && acc.linkedin_url && (
               <div className="inline-flex items-center gap-1">
                 <a href={acc.linkedin_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
                   <Linkedin className="h-4 w-4" />
@@ -1379,6 +1501,15 @@ export default function AdminAccounts() {
                 </Button>
               </div>
             )}
+            {accProfile && acc.recovery_email && (
+              <div className="flex min-w-0 max-w-full items-center gap-1 text-sm text-foreground/80">
+                <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 break-all">Recovery: {acc.recovery_email}</span>
+                <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0" onClick={() => void copyText(acc.recovery_email!, 'Recovery email')} title="Copy recovery email">
+                  <Copy className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
             {acc.telephone && (
               <div className="flex items-center gap-1 text-sm text-foreground/80">
                 <Phone className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -1391,7 +1522,7 @@ export default function AdminAccounts() {
           </div>
         </DetailSection>
 
-        {(accFreelancer || acc.connected_payment_type || linkedPayment) && (
+        {(accProfile || acc.connected_payment_type || linkedPayment) && (
         <DetailSection icon={CreditCard} title="Payment">
           <div className="space-y-1">
             <InfoRow label="Payment Type" value={acc.connected_payment_type?.replace('_', ' ') || null} />
@@ -1475,6 +1606,9 @@ export default function AdminAccounts() {
           <div>
             <h2 className="text-2xl font-bold text-foreground">{paymentProviderLabel(p.provider)}</h2>
             <p className="text-lg text-muted-foreground">{p.label}</p>
+            {formatAccountCreatedOn(p.account_created_on) && (
+              <p className="text-xs text-muted-foreground">Account created {formatAccountCreatedOn(p.account_created_on)}</p>
+            )}
             <div className="mt-2 flex flex-wrap gap-2">
               <Badge variant={p.status === 'good' ? 'default' : 'secondary'}>{p.status === 'good' ? 'Good' : 'Disabled'}</Badge>
               {p.is_default && (
@@ -1681,13 +1815,15 @@ export default function AdminAccounts() {
   const hubTitle =
     accountHub === 'freelancing'
       ? 'Freelancing platforms'
-      : accountHub === 'workspace'
-        ? 'Accounts & workspace'
-        : accountHub === 'payment'
-          ? 'Payment methods'
-          : '';
+      : accountHub === 'ai'
+        ? 'AI platforms'
+        : accountHub === 'workspace'
+          ? 'Accounts & workspace'
+          : accountHub === 'payment'
+            ? 'Payment methods'
+            : '';
 
-  const showFreelanceWorkspaceChrome = accountHub === 'freelancing' || accountHub === 'workspace';
+  const showFreelanceWorkspaceChrome = accountHub === 'freelancing' || accountHub === 'ai' || accountHub === 'workspace';
 
   return (
     <div className="space-y-6">
@@ -1700,8 +1836,9 @@ export default function AdminAccounts() {
         <div>
             <h2 className="text-2xl font-semibold tracking-tight text-foreground">Manage accounts</h2>
             <p className="text-sm text-muted-foreground">
-              {accountHub === 'categories' && 'Choose a category: freelancing marketplaces, workspace tools, or payment payout accounts.'}
+              {accountHub === 'categories' && 'Choose a category: freelancing marketplaces, AI training platforms, workspace tools, or payment payout accounts.'}
               {accountHub === 'freelancing' && 'Marketplace profiles (Upwork, Fiverr, etc.). Fields adapt to freelancing vs workspace when you add an account.'}
+              {accountHub === 'ai' && 'AI training platforms (AfterQuery, Alignerr, Handshake, Snorkel, and others from aitraining.jobs).'}
               {accountHub === 'workspace' && 'Email, chat, GitHub, storage, and other non-marketplace accounts.'}
               {accountHub === 'payment' && 'PayPal, Payoneer, Wise, crypto, bank rails. Passwords are not stored—use credentials note for vault references.'}
             </p>
@@ -1818,6 +1955,21 @@ export default function AdminAccounts() {
             </CardHeader>
             <CardContent>
               <p className="text-sm text-muted-foreground">Upwork, Fiverr, Freelancer.com, Toptal, LinkedIn marketplace, etc.</p>
+            </CardContent>
+          </Card>
+          <Card
+            className="cursor-pointer transition-all hover:shadow-md hover:border-primary/35 border-fuchsia-500/20"
+            onClick={enterAiHub}
+          >
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-fuchsia-600 text-lg text-white">🤖</div>
+                <CardTitle className="text-lg">AI platforms</CardTitle>
+              </div>
+              <ChevronRight className="h-5 w-5 text-muted-foreground" />
+            </CardHeader>
+            <CardContent>
+              <p className="text-sm text-muted-foreground">AfterQuery, Alignerr, Handshake, Snorkel, Mercor, and other AI training networks.</p>
             </CardContent>
           </Card>
           <Card

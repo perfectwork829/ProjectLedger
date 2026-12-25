@@ -23,6 +23,7 @@ export interface PaymentAccount {
   purchase_way: string | null;
   credentials_note: string | null;
   disabled_at: string | null;
+  account_created_on: string | null;
   created_at: string;
   updated_at?: string | null;
 }
@@ -48,6 +49,7 @@ export type PaymentAccountFormState = {
   connected_phone: string;
   purchase_way: string;
   credentials_note: string;
+  account_created_on: string;
 };
 
 export function emptyPaymentAccountForm(): PaymentAccountFormState {
@@ -72,6 +74,7 @@ export function emptyPaymentAccountForm(): PaymentAccountFormState {
     connected_phone: '',
     purchase_way: '',
     credentials_note: '',
+    account_created_on: '',
   };
 }
 
@@ -97,5 +100,6 @@ export function paymentAccountToForm(acc: PaymentAccount): PaymentAccountFormSta
     connected_phone: acc.connected_phone || '',
     purchase_way: acc.purchase_way || '',
     credentials_note: acc.credentials_note || '',
+    account_created_on: acc.account_created_on ? acc.account_created_on.slice(0, 10) : '',
   };
 }

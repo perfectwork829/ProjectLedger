@@ -128,6 +128,13 @@ import {
 } from '@/lib/projectLinks';
 import TaskPromoteConfirmDialog from '@/components/TaskPromoteConfirmDialog';
 import TaskPoolTableBandHeader from '@/components/TaskPoolTableBandHeader';
+import { ACCOUNT_PLATFORM_DISPLAY, AI_PLATFORM_OPTIONS, isAiPlatform } from '@/lib/accountPlatforms';
+import {
+  AI_PROJECT_ROLE_OPTIONS,
+  TASK_WORK_KIND_OPTIONS,
+  aiProjectRoleLabel,
+  isAiPlatformWorkKind,
+} from '@/lib/aiTaskRoles';
 import { cn } from '@/lib/utils';
 import {
   countTasksByTableBand,
@@ -138,6 +145,14 @@ import {
 
 const MAIN_STACK_OPTIONS = ['angular', 'react', 'react_native', 'vue', 'nextjs', 'nodejs', 'laravel', 'django', 'flutter', 'other'] as const;
 const TASK_SOURCE_OPTIONS = ['upwork', 'freelancer', 'job_broker', 'linkedin', 'other_job_site', 'friend', 'discord_job_channel', 'telegram_channel', 'teams', 'facebook', 'github'] as const;
+
+function taskSourceLabel(source: string | null | undefined): string {
+  const raw = (source || '').trim();
+  if (!raw) return '';
+  return ACCOUNT_PLATFORM_DISPLAY[raw]?.label || raw.replace(/_/g, ' ');
+}
+
+type WorkKindFilter = 'all' | 'client' | 'ai_platform';
 
 type PendingDel =
   | { kind: 'pool'; id: string; name: string }
@@ -151,6 +166,8 @@ const emptyForm = {
   readme: '',
   taskSource: '',
   mainStack: '',
+  workKind: 'client' as 'client' | 'ai_platform',
+  projectRole: '',
   skillsetTags: [] as string[],
   tagsTags: [] as string[],
   status: 'planning',
@@ -250,6 +267,7 @@ export default function AdminTaskPool() {
 
   const [searchInput, setSearchInput] = useState('');
   const [listFilter, setListFilter] = useState<TaskPoolListFilter>('working');
+  const [workKindFilter, setWorkKindFilter] = useState<WorkKindFilter>('all');
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
   const [viewMode, setViewMode] = useState<'card' | 'list' | 'line' | 'table'>('table');
@@ -296,13 +314,13 @@ export default function AdminTaskPool() {
   const formFees = useMemo(
     () =>
       taskPoolFeesFromNumbers({
-        upwork_connection_fee: form.upworkConnectionFee ? Number(form.upworkConnectionFee) : 0,
-        convert_fee: form.convertFee ? Number(form.convertFee) : 0,
-        transfer_fee: form.transferFee ? Number(form.transferFee) : 0,
-        upwork_fee: form.upworkFee ? Number(form.upworkFee) : 0,
+        upwork_connection_fee: form.workKind === 'ai_platform' ? 0 : form.upworkConnectionFee ? Number(form.upworkConnectionFee) : 0,
+        convert_fee: form.workKind === 'ai_platform' ? 0 : form.convertFee ? Number(form.convertFee) : 0,
+        transfer_fee: form.workKind === 'ai_platform' ? 0 : form.transferFee ? Number(form.transferFee) : 0,
+        upwork_fee: form.workKind === 'ai_platform' ? 0 : form.upworkFee ? Number(form.upworkFee) : 0,
         withdraw_fee: form.withdrawFee ? Number(form.withdrawFee) : 0,
       }),
-    [form.upworkConnectionFee, form.convertFee, form.transferFee, form.upworkFee, form.withdrawFee],
+    [form.workKind, form.upworkConnectionFee, form.convertFee, form.transferFee, form.upworkFee, form.withdrawFee],
   );
 
   const withdrawnPreview = useMemo(() => {
@@ -461,6 +479,8 @@ export default function AdminTaskPool() {
         p.readme,
         p.task_source,
         p.main_stack,
+        p.work_kind,
+        p.project_role,
         p.skillset_csv,
         p.tags_csv,
         p.status,
@@ -485,7 +505,13 @@ export default function AdminTaskPool() {
   const yearEnd = useMemo(() => new Date(now.getFullYear() + 1, 0, 1, 0, 0, 0, 0), [now]);
 
   const filteredItems = useMemo(() => {
-    const base = searchFilteredItems;
+    const kindBase =
+      workKindFilter === 'all'
+        ? searchFilteredItems
+        : searchFilteredItems.filter((x) =>
+            workKindFilter === 'ai_platform' ? isAiPlatformWorkKind(x.work_kind) : !isAiPlatformWorkKind(x.work_kind),
+          );
+    const base = kindBase;
     if (listFilter === 'all') return base;
     if (listFilter === 'latest') return base.slice(0, 20);
     if (listFilter === 'working') return base.filter((x) => !['completed', 'cancelled'].includes(x.status));
@@ -500,7 +526,7 @@ export default function AdminTaskPool() {
     }
     if (listFilter === 'this_year') return base.filter((x) => isWithinRange(x.task_received_at || x.created_at, yearStart, yearEnd));
     return base;
-  }, [searchFilteredItems, listFilter, thisPeriod, lastPeriod, thisWeekStart, thisWeekEnd, lastWeekStart, lastWeekEnd, yearStart, yearEnd, customStart, customEnd]);
+  }, [searchFilteredItems, workKindFilter, listFilter, thisPeriod, lastPeriod, thisWeekStart, thisWeekEnd, lastWeekStart, lastWeekEnd, yearStart, yearEnd, customStart, customEnd]);
   const sortedItems = useMemo(
     () =>
       [...filteredItems].sort((a, b) => {
@@ -640,6 +666,7 @@ export default function AdminTaskPool() {
     setEditTaskAutoPayments([]);
     setForm({
       ...emptyForm,
+      workKind: workKindFilter === 'ai_platform' ? 'ai_platform' : 'client',
       sourceStorageLinks: [{ label: 'Storage', url: '' }],
     });
     setDialogOpen(true);
@@ -675,8 +702,12 @@ export default function AdminTaskPool() {
       importantNote: row.important_note || '',
       description: row.description || '',
       readme: row.readme || '',
-      taskSource: row.task_source || '',
+      taskSource:
+        row.task_source ||
+        (isAiPlatformWorkKind(row.work_kind) ? accounts.find((a) => a.id === row.account_id)?.platform || '' : ''),
       mainStack: row.main_stack || '',
+      workKind: isAiPlatformWorkKind(row.work_kind) ? 'ai_platform' : 'client',
+      projectRole: row.project_role || '',
       skillsetTags: (row.skillset_csv || '')
         .split(',')
         .map((s) => s.trim())
@@ -743,8 +774,27 @@ export default function AdminTaskPool() {
       toast({ title: 'Name is required', variant: 'destructive' });
       return;
     }
+    if (form.workKind === 'ai_platform' && !form.projectRole.trim()) {
+      toast({ title: 'Project role is required', description: 'Select a role such as Programming, Law, or Chemistry.', variant: 'destructive' });
+      return;
+    }
+    if (form.workKind === 'ai_platform' && !isAiPlatform(form.taskSource)) {
+      toast({ title: 'AI platform is required', description: 'Select the AI platform this task came from.', variant: 'destructive' });
+      return;
+    }
+    if (form.workKind === 'ai_platform' && !form.accountId) {
+      toast({ title: 'AI platform account is required', description: 'Choose the account that received this accepted task.', variant: 'destructive' });
+      return;
+    }
+    if (form.workKind === 'ai_platform') {
+      const linked = accounts.find((a) => a.id === form.accountId);
+      if (!linked || linked.platform !== form.taskSource) {
+        toast({ title: 'Account does not match platform', description: 'Choose an account created on the selected AI platform.', variant: 'destructive' });
+        return;
+      }
+    }
     const storageLinks = serializeLabeledLinks(form.sourceStorageLinks);
-    if (storageLinks.length === 0) {
+    if (form.workKind !== 'ai_platform' && storageLinks.length === 0) {
       toast({ title: 'Source storage URL is required', description: 'Add at least one storage link.', variant: 'destructive' });
       return;
     }
@@ -777,10 +827,11 @@ export default function AdminTaskPool() {
     const published = serializeLabeledLinks(form.publishedLinks ?? []);
     const existing = editingId ? items.find((i) => i.id === editingId) : null;
 
-    const upworkConnectionFee = form.upworkConnectionFee ? Number(form.upworkConnectionFee) : 0;
-    const convertFee = form.convertFee ? Number(form.convertFee) : 0;
-    const transferFee = form.transferFee ? Number(form.transferFee) : 0;
-    const upworkFee = form.upworkFee ? Number(form.upworkFee) : 0;
+    const isAiTask = form.workKind === 'ai_platform';
+    const upworkConnectionFee = isAiTask ? 0 : form.upworkConnectionFee ? Number(form.upworkConnectionFee) : 0;
+    const convertFee = isAiTask ? 0 : form.convertFee ? Number(form.convertFee) : 0;
+    const transferFee = isAiTask ? 0 : form.transferFee ? Number(form.transferFee) : 0;
+    const upworkFee = isAiTask ? 0 : form.upworkFee ? Number(form.upworkFee) : 0;
     const withdrawFee = form.withdrawFee ? Number(form.withdrawFee) : 0;
 
     let milestoneRowsForSave: Array<{
@@ -933,18 +984,20 @@ export default function AdminTaskPool() {
       important_note: form.importantNote.trim() || null,
       description: form.description.trim() || null,
       readme: form.readme.trim() || null,
-      task_source: form.taskSource.trim() || null,
-      main_stack: form.mainStack || null,
+      task_source: isAiTask ? form.taskSource.trim() : form.taskSource.trim() || null,
+      main_stack: form.workKind === 'ai_platform' ? (form.mainStack || null) : (form.mainStack || null),
+      work_kind: form.workKind,
+      project_role: form.workKind === 'ai_platform' ? (form.projectRole.trim() || null) : null,
       skillset_csv: toCsv(form.skillsetTags) || null,
       tags_csv: toCsv(form.tagsTags) || null,
       ...statusFields,
       priority: form.priority,
-      client_id: form.clientId || null,
-      client_name_override: form.clientNameOverride.trim() || null,
-      client_country: form.clientCountry.trim() || null,
-      client_timezone: form.clientTimezone.trim() || null,
+      client_id: isAiTask ? null : form.clientId || null,
+      client_name_override: isAiTask ? null : form.clientNameOverride.trim() || null,
+      client_country: isAiTask ? null : form.clientCountry.trim() || null,
+      client_timezone: isAiTask ? null : form.clientTimezone.trim() || null,
       account_id: form.accountId || null,
-      chat_history: form.chatHistory.trim() || null,
+      chat_history: isAiTask ? null : form.chatHistory.trim() || null,
       metadata_json: statusFields.metadata_json,
       initial_document_url: docs[0]?.url ?? null,
       source_storage_type: form.sourceStorageType,
@@ -1046,9 +1099,9 @@ export default function AdminTaskPool() {
     await refreshTaskPoolDataQuiet();
     const newlyCompleted =
       form.status === 'completed' && (existing?.status !== 'completed' || !editingId);
-    if (newlyCompleted && !existing?.promoted_project_id) {
+    if (newlyCompleted && !existing?.promoted_project_id && form.workKind !== 'ai_platform') {
       setPromoteConfirm({ poolId, taskName: form.name.trim(), task: savedRow });
-    } else if (newlyCompleted) {
+    } else if (newlyCompleted && form.workKind !== 'ai_platform') {
       offerProjectLinksIfNeeded(savedRow);
     }
   };
@@ -1456,7 +1509,7 @@ export default function AdminTaskPool() {
   const poolAccountLabel = (row: TaskPoolItemRecord) => {
     if (!row.account_id) return 'N/A';
     const a = accounts.find((x) => x.id === row.account_id);
-    return a ? `${a.platform} @${a.username}` : 'N/A';
+    return a ? `${taskSourceLabel(a.platform)} @${a.username}` : 'N/A';
   };
 
   if (loading) {
@@ -1502,6 +1555,16 @@ export default function AdminTaskPool() {
             </div>
             <div className="flex w-full max-w-2xl gap-3">
               <ModuleSearchBar value={searchInput} onChange={setSearchInput} placeholder="Search tasks..." id="admin-task-pool-search" />
+              <Select value={workKindFilter} onValueChange={(v) => setWorkKindFilter(v as WorkKindFilter)}>
+                <SelectTrigger className="w-[180px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All work</SelectItem>
+                  <SelectItem value="client">Client / freelance</SelectItem>
+                  <SelectItem value="ai_platform">AI platform</SelectItem>
+                </SelectContent>
+              </Select>
               <Select value={listFilter} onValueChange={(v) => setListFilter(v as TaskPoolListFilter)}>
                 <SelectTrigger className="w-[210px]">
                   <SelectValue />
@@ -1631,8 +1694,14 @@ export default function AdminTaskPool() {
                         Promoted
                       </Badge>
                     ) : null}
+                    {isAiPlatformWorkKind(row.work_kind) ? (
+                      <Badge variant="outline" className="mt-2 text-[10px]">AI platform</Badge>
+                    ) : null}
                     {row.task_source ? (
-                      <p className="mt-2 text-xs text-muted-foreground capitalize">Source: {row.task_source.replace('_', ' ')}</p>
+                      <p className="mt-2 text-xs text-muted-foreground">Source: {taskSourceLabel(row.task_source)}</p>
+                    ) : null}
+                    {aiProjectRoleLabel(row.project_role) ? (
+                      <p className="mt-1 text-xs text-primary/90">Role: {aiProjectRoleLabel(row.project_role)}</p>
                     ) : null}
                     {row.main_stack ? (
                       <p className="mt-1 text-xs text-primary/90 capitalize">Stack: {row.main_stack.replace('_', ' ')}</p>
@@ -1764,7 +1833,7 @@ export default function AdminTaskPool() {
                           </SelectContent>
                         </Select>
                       </td>
-                      <td className="px-3 py-2 capitalize">{(row.task_source || '-').replace('_', ' ')}</td>
+                      <td className="px-3 py-2 capitalize">{isAiPlatformWorkKind(row.work_kind) ? (aiProjectRoleLabel(row.project_role) || 'AI platform') : (row.task_source || '-').replace('_', ' ')}</td>
                       <td className="px-3 py-2">{row.currency} {taskPoolContractGross(row).toFixed(2)}</td>
                       <td className="px-3 py-2 text-emerald-600">{row.currency} {Number(row.withdrawn_amount ?? 0).toFixed(2)}</td>
                       <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
@@ -1809,7 +1878,7 @@ export default function AdminTaskPool() {
                       ) : null}
                     </p>
                     <div className="mt-1 flex items-center gap-2">
-                      <p className="text-xs text-muted-foreground capitalize">{(row.task_source || 'n/a').replace('_', ' ')}</p>
+                      <p className="text-xs text-muted-foreground capitalize">{isAiPlatformWorkKind(row.work_kind) ? (aiProjectRoleLabel(row.project_role) || 'AI platform') : (row.task_source || 'n/a').replace('_', ' ')}</p>
                       <Badge variant="outline" className={`text-[10px] capitalize ${PRIORITY_BADGE_CLASS[row.priority] || ''}`}>{row.priority}</Badge>
                     </div>
                   </div>
@@ -1929,12 +1998,18 @@ export default function AdminTaskPool() {
                           ))}
                         </SelectContent>
                       </Select>
+                      {isAiPlatformWorkKind(selected.work_kind) ? (
+                        <Badge variant="secondary">AI platform</Badge>
+                      ) : null}
+                      {aiProjectRoleLabel(selected.project_role) ? (
+                        <Badge className="capitalize">{aiProjectRoleLabel(selected.project_role)}</Badge>
+                      ) : null}
                       {selected.main_stack ? (
                         <Badge className="capitalize">{selected.main_stack.replace('_', ' ')}</Badge>
                       ) : null}
                       {selected.task_source ? (
                         <Badge variant="outline" className="capitalize">
-                          Task source(from): {selected.task_source.replace('_', ' ')}
+                          Task source(from): {taskSourceLabel(selected.task_source)}
                         </Badge>
                       ) : null}
                       {selected.promoted_project_id ? (
@@ -2003,6 +2078,7 @@ export default function AdminTaskPool() {
 
                   <TabsContent value="overview" className="space-y-4">
                     <div className="grid gap-3 sm:grid-cols-2">
+                      {!isAiPlatformWorkKind(selected.work_kind) ? (
                       <InfoCard
                         icon={FolderKanban}
                         title="Client"
@@ -2018,6 +2094,7 @@ export default function AdminTaskPool() {
                           ) : undefined
                         }
                       />
+                      ) : null}
                       <InfoCard icon={Link2} title="Account" value={poolAccountLabel(selected)} />
                       <InfoCard icon={Clock} title="Deadline" value={selected.deadline ? formatIsoInJst(selected.deadline) : 'Not set'} />
                       <InfoCard
@@ -2105,10 +2182,14 @@ export default function AdminTaskPool() {
                       confirmBusyId={milestoneConfirmLoadingId}
                     />
                     <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {!isAiPlatformWorkKind(selected.work_kind) ? (
+                        <>
                       <InfoCard icon={Clock} title="Upwork connection fee" value={`${selected.currency} ${Number(selected.upwork_connection_fee ?? 0).toFixed(2)}`} />
                       <InfoCard icon={Clock} title="Convert fee" value={`${selected.currency} ${Number(selected.convert_fee ?? 0).toFixed(2)}`} />
                       <InfoCard icon={Clock} title="Transfer fee" value={`${selected.currency} ${Number(selected.transfer_fee ?? 0).toFixed(2)}`} />
                       <InfoCard icon={Clock} title="Upwork fee" value={`${selected.currency} ${Number(selected.upwork_fee ?? 0).toFixed(2)}`} />
+                        </>
+                      ) : null}
                       <InfoCard icon={Clock} title="Withdraw fee" value={`${selected.currency} ${Number(selected.withdraw_fee ?? 0).toFixed(2)}`} />
                     </div>
                     <div className="space-y-2">
@@ -2366,7 +2447,7 @@ export default function AdminTaskPool() {
             ? paymentTrackingPeriods.filter((p) => p.pool_item_id === finishDialog.task.id)
             : []
         }
-        canPromoteToProject={!!finishDialog && !finishDialog.task.promoted_project_id}
+        canPromoteToProject={!!finishDialog && !finishDialog.task.promoted_project_id && !isAiPlatformWorkKind(finishDialog.task.work_kind)}
         onConfirmFinish={(moveToProject) => void confirmFinishTask(moveToProject)}
       />
 
@@ -2405,6 +2486,56 @@ export default function AdminTaskPool() {
               <Label>Task name *</Label>
               <Input value={form.name} onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} />
             </div>
+            <div className="space-y-2">
+              <Label>Work type</Label>
+              <Select
+                value={form.workKind}
+                onValueChange={(v) => {
+                  const workKind = v as 'client' | 'ai_platform';
+                  setForm((p) => {
+                    if (workKind === 'ai_platform') {
+                      const source = isAiPlatform(p.taskSource) ? p.taskSource : '';
+                      const linked = accounts.find((a) => a.id === p.accountId);
+                      const accountId = linked && linked.platform === source ? p.accountId : '';
+                      return { ...p, workKind, taskSource: source, accountId, projectRole: p.projectRole };
+                    }
+                    return {
+                      ...p,
+                      workKind,
+                      taskSource: isAiPlatform(p.taskSource) ? '' : p.taskSource,
+                      projectRole: '',
+                    };
+                  });
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {TASK_WORK_KIND_OPTIONS.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {form.workKind === 'ai_platform' ? (
+              <div className="space-y-2">
+                <Label>Project role</Label>
+                <Select value={form.projectRole || 'none'} onValueChange={(v) => setForm((p) => ({ ...p, projectRole: v === 'none' ? '' : v }))}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select role" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Select role</SelectItem>
+                    {AI_PROJECT_ROLE_OPTIONS.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : (
+              <div />
+            )}
             <div className="space-y-2 md:col-span-2">
               <Label>Important Note</Label>
               <p className="text-xs text-muted-foreground">Reminder to read before working on or contacting about this task.</p>
@@ -2440,6 +2571,62 @@ export default function AdminTaskPool() {
                 placeholder={README_EDITOR_PLACEHOLDER}
               />
             </div>
+            {form.workKind === 'ai_platform' ? (
+              <>
+                <div className="space-y-2">
+                  <Label>Task source(from) *</Label>
+                  <Select
+                    value={form.taskSource || undefined}
+                    onValueChange={(platform) =>
+                      setForm((p) => {
+                        const linked = accounts.find((a) => a.id === p.accountId);
+                        return {
+                          ...p,
+                          taskSource: platform,
+                          accountId: linked && linked.platform === platform ? p.accountId : '',
+                        };
+                      })
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select AI platform" />
+                    </SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      {AI_PLATFORM_OPTIONS.map((p) => (
+                        <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Account *</Label>
+                  <Select
+                    value={form.accountId || 'none'}
+                    onValueChange={(v) => setForm((p) => ({ ...p, accountId: v === 'none' ? '' : v }))}
+                    disabled={!form.taskSource}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder={form.taskSource ? 'Select account' : 'Select AI platform first'} />
+                    </SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      <SelectItem value="none">Select account</SelectItem>
+                      {accounts
+                        .filter((a) => a.platform === form.taskSource)
+                        .map((a) => (
+                          <SelectItem key={a.id} value={a.id}>
+                            @{a.username}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  {form.taskSource && accounts.filter((a) => a.platform === form.taskSource).length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No {taskSourceLabel(form.taskSource)} accounts yet. Add one under Accounts first.
+                    </p>
+                  ) : null}
+                </div>
+              </>
+            ) : (
             <div className="space-y-2">
               <Label>Task source(from)</Label>
               <Input list="task-src-opt" value={form.taskSource} onChange={(e) => setForm((p) => ({ ...p, taskSource: e.target.value }))} />
@@ -2449,6 +2636,8 @@ export default function AdminTaskPool() {
                 ))}
               </datalist>
             </div>
+            )}
+            {form.workKind !== 'ai_platform' ? (
             <div className="space-y-2">
               <Label>Main stack</Label>
               <Input list="ms-opt" value={form.mainStack} onChange={(e) => setForm((p) => ({ ...p, mainStack: e.target.value }))} />
@@ -2458,6 +2647,7 @@ export default function AdminTaskPool() {
                 ))}
               </datalist>
             </div>
+            ) : null}
             <div className="space-y-2 md:col-span-2">
               <TagChipsInput
                 label="Skillset"
@@ -2504,6 +2694,8 @@ export default function AdminTaskPool() {
                 </SelectContent>
               </Select>
             </div>
+            {form.workKind !== 'ai_platform' ? (
+            <>
             <div className="space-y-2">
               <Label>Client</Label>
               <Select
@@ -2563,6 +2755,9 @@ export default function AdminTaskPool() {
               value={form.clientTimezone}
               onChange={(clientTimezone) => setForm((p) => ({ ...p, clientTimezone }))}
             />
+            </>
+            ) : null}
+            {form.workKind !== 'ai_platform' ? (
             <div className="space-y-2 md:col-span-2">
               <Label>Account</Label>
               <Select value={form.accountId || 'none'} onValueChange={(v) => setForm((p) => ({ ...p, accountId: v === 'none' ? '' : v }))}>
@@ -2573,12 +2768,13 @@ export default function AdminTaskPool() {
                   <SelectItem value="none">None</SelectItem>
                   {accounts.map((a) => (
                     <SelectItem key={a.id} value={a.id}>
-                      {a.platform} @{a.username}
+                      {taskSourceLabel(a.platform)} @{a.username}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
+            ) : null}
             <div className="space-y-2">
               <Label>Task received at (offer date, JST)</Label>
               <Input
@@ -2823,6 +3019,8 @@ export default function AdminTaskPool() {
                 </p>
               </>
             ) : null}
+            {form.workKind !== 'ai_platform' ? (
+            <>
             <div className="space-y-2">
               <Label>Upwork connection fee</Label>
               <Input type="number" value={form.upworkConnectionFee} onChange={(e) => setForm((p) => ({ ...p, upworkConnectionFee: e.target.value }))} />
@@ -2839,6 +3037,8 @@ export default function AdminTaskPool() {
               <Label>Upwork fee</Label>
               <Input type="number" value={form.upworkFee} onChange={(e) => setForm((p) => ({ ...p, upworkFee: e.target.value }))} />
             </div>
+            </>
+            ) : null}
             <div className="space-y-2">
               <Label>Withdraw fee</Label>
               <Input type="number" value={form.withdrawFee} onChange={(e) => setForm((p) => ({ ...p, withdrawFee: e.target.value }))} />
@@ -2910,10 +3110,12 @@ export default function AdminTaskPool() {
                 newRowLabel="Document"
               />
             </div>
+            {form.workKind !== 'ai_platform' ? (
             <div className="space-y-2 md:col-span-2">
               <Label>Legacy chat history</Label>
               <Textarea value={form.chatHistory} onChange={(e) => setForm((p) => ({ ...p, chatHistory: e.target.value }))} />
             </div>
+            ) : null}
             <div className="space-y-2 md:col-span-2">
               <Label>Credentials (one per line)</Label>
               <Textarea

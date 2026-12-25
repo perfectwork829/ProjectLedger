@@ -43,6 +43,8 @@ import {
 } from '@/lib/taskPoolFinance';
 import { formatJstYmdFromIso } from '@/lib/jst';
 import { ImportantNoteCard } from '@/components/ImportantNoteCard';
+import { ACCOUNT_PLATFORM_DISPLAY } from '@/lib/accountPlatforms';
+import { aiProjectRoleLabel, isAiPlatformWorkKind } from '@/lib/aiTaskRoles';
 import PoolSubtaskKanban from '@/components/PoolSubtaskKanban';
 import PoolSubtaskDetailDialog from '@/components/PoolSubtaskDetailDialog';
 import { LabeledLinksListWithCopy } from '@/components/LabeledLinksListWithCopy';
@@ -118,6 +120,7 @@ export default function TaskPool() {
 
   const [searchInput, setSearchInput] = useState('');
   const [listFilter, setListFilter] = useState<TaskPoolListFilter>('working');
+  const [workKindFilter, setWorkKindFilter] = useState<'all' | 'client' | 'ai_platform'>('all');
   const [viewMode, setViewMode] = useState<'card' | 'list' | 'line' | 'table'>('table');
   const [prioritySortOrder, setPrioritySortOrder] = useState<'high_first' | 'low_first'>('high_first');
   const [customStart, setCustomStart] = useState('');
@@ -240,7 +243,7 @@ export default function TaskPool() {
     const q = searchInput.trim().toLowerCase();
     if (!q) return itemsForClientFilter;
     return itemsForClientFilter.filter((p) =>
-      [p.name, p.important_note, p.description, p.readme, p.task_source, p.main_stack, p.skillset_csv, p.tags_csv, p.status].filter(Boolean).join(' ').toLowerCase().includes(q),
+      [p.name, p.important_note, p.description, p.readme, p.task_source, p.main_stack, p.work_kind, p.project_role, p.skillset_csv, p.tags_csv, p.status].filter(Boolean).join(' ').toLowerCase().includes(q),
     );
   }, [itemsForClientFilter, searchInput]);
 
@@ -251,7 +254,13 @@ export default function TaskPool() {
   const yearStart = useMemo(() => new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0), [now]);
   const yearEnd = useMemo(() => new Date(now.getFullYear() + 1, 0, 1, 0, 0, 0, 0), [now]);
   const filtered = useMemo(() => {
-    const base = searchFiltered;
+    const kindBase =
+      workKindFilter === 'all'
+        ? searchFiltered
+        : searchFiltered.filter((x) =>
+            workKindFilter === 'ai_platform' ? isAiPlatformWorkKind(x.work_kind) : !isAiPlatformWorkKind(x.work_kind),
+          );
+    const base = kindBase;
     if (listFilter === 'all') return base;
     if (listFilter === 'latest') return base.slice(0, 20);
     if (listFilter === 'working') return base.filter((x) => !['completed', 'cancelled'].includes(x.status));
@@ -266,7 +275,7 @@ export default function TaskPool() {
     }
     if (listFilter === 'this_year') return base.filter((x) => isWithinRange(x.task_received_at || x.created_at, yearStart, yearEnd));
     return base;
-  }, [searchFiltered, listFilter, thisPeriod, lastPeriod, thisWeekStart, thisWeekEnd, lastWeekStart, lastWeekEnd, yearStart, yearEnd, customStart, customEnd]);
+  }, [searchFiltered, workKindFilter, listFilter, thisPeriod, lastPeriod, thisWeekStart, thisWeekEnd, lastWeekStart, lastWeekEnd, yearStart, yearEnd, customStart, customEnd]);
   const sortedTasks = useMemo(
     () =>
       [...filtered].sort((a, b) => {
@@ -660,7 +669,7 @@ export default function TaskPool() {
   const accountLabel = (row: TaskPoolItemRecord) => {
     if (!row.account_id) return 'N/A';
     const a = accounts.find((x) => x.id === row.account_id);
-    return a ? `${a.platform} @${a.username}` : 'N/A';
+    return a ? `${ACCOUNT_PLATFORM_DISPLAY[a.platform]?.label || a.platform} @${a.username}` : 'N/A';
   };
 
   if (loading) {
@@ -705,6 +714,16 @@ export default function TaskPool() {
             </div>
             <div className="flex w-full max-w-3xl gap-3">
               <ModuleSearchBar value={searchInput} onChange={setSearchInput} placeholder="Search task pool..." id="task-pool-search" />
+              <Select value={workKindFilter} onValueChange={(v) => setWorkKindFilter(v as 'all' | 'client' | 'ai_platform')}>
+                <SelectTrigger className="w-[180px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All work</SelectItem>
+                  <SelectItem value="client">Client / freelance</SelectItem>
+                  <SelectItem value="ai_platform">AI platform</SelectItem>
+                </SelectContent>
+              </Select>
               <Select value={listFilter} onValueChange={(v) => setListFilter(v as TaskPoolListFilter)}>
                 <SelectTrigger className="w-[210px]">
                   <SelectValue />
@@ -826,8 +845,14 @@ export default function TaskPool() {
                         In Projects
                       </Badge>
                     ) : null}
+                    {isAiPlatformWorkKind(row.work_kind) ? (
+                      <Badge variant="outline" className="mt-2 text-[10px]">AI platform</Badge>
+                    ) : null}
                     {row.task_source ? (
                       <p className="mt-2 text-xs text-muted-foreground capitalize">Source: {row.task_source.replace('_', ' ')}</p>
+                    ) : null}
+                    {aiProjectRoleLabel(row.project_role) ? (
+                      <p className="mt-1 text-xs text-primary/90">Role: {aiProjectRoleLabel(row.project_role)}</p>
                     ) : null}
                     {row.main_stack ? (
                       <p className="mt-1 text-xs text-primary/90 capitalize">Stack: {row.main_stack.replace('_', ' ')}</p>
@@ -954,7 +979,7 @@ export default function TaskPool() {
                           </Badge>
                         )}
                       </td>
-                      <td className="px-3 py-2 capitalize">{(row.task_source || '-').replace('_', ' ')}</td>
+                      <td className="px-3 py-2 capitalize">{isAiPlatformWorkKind(row.work_kind) ? (aiProjectRoleLabel(row.project_role) || 'AI platform') : (row.task_source || '-').replace('_', ' ')}</td>
                       <td className="px-3 py-2">{row.currency} {taskPoolContractGross(row).toFixed(2)}</td>
                       <td className="px-3 py-2 text-emerald-600">{row.currency} {Number(row.withdrawn_amount ?? 0).toFixed(2)}</td>
                       <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
@@ -995,7 +1020,7 @@ export default function TaskPool() {
                   <div className="min-w-0">
                     <p className="truncate font-medium">#{idx + 1} {row.name}</p>
                     <div className="mt-1 flex items-center gap-2">
-                      <p className="text-xs text-muted-foreground capitalize">{(row.task_source || 'n/a').replace('_', ' ')}</p>
+                      <p className="text-xs text-muted-foreground capitalize">{isAiPlatformWorkKind(row.work_kind) ? (aiProjectRoleLabel(row.project_role) || 'AI platform') : (row.task_source || 'n/a').replace('_', ' ')}</p>
                       <Badge variant="outline" className={`text-[10px] capitalize ${PRIORITY_BADGE_CLASS[row.priority] || ''}`}>{row.priority}</Badge>
                     </div>
                   </div>
@@ -1113,10 +1138,12 @@ export default function TaskPool() {
                   )}
                   {canEditStatus ? <TaskFinishButton task={selected} onFinish={requestFinishTask} /> : null}
                 </div>
+                {isAiPlatformWorkKind(selected.work_kind) ? <Badge variant="secondary" className="mt-2">AI platform</Badge> : null}
+                {aiProjectRoleLabel(selected.project_role) ? <Badge className="mt-2 ml-2">{aiProjectRoleLabel(selected.project_role)}</Badge> : null}
                 {selected.main_stack ? <Badge className="mt-2 capitalize">{selected.main_stack.replace('_', ' ')}</Badge> : null}
                 {selected.task_source ? (
                   <Badge variant="outline" className="mt-2 ml-2 capitalize">
-                    Task source(from): {selected.task_source.replace('_', ' ')}
+                    Task source(from): {ACCOUNT_PLATFORM_DISPLAY[selected.task_source]?.label || selected.task_source.replace(/_/g, ' ')}
                   </Badge>
                 ) : null}
                 {selected.promoted_project_id ? (
@@ -1127,6 +1154,7 @@ export default function TaskPool() {
                   </p>
                 ) : null}
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                  {!isAiPlatformWorkKind(selected.work_kind) ? (
                   <span className="inline-flex flex-wrap items-center gap-1.5">
                     <span>Client: {clientLabel(selected)}</span>
                     {selected.client_id ? (
@@ -1135,6 +1163,7 @@ export default function TaskPool() {
                       </Link>
                     ) : null}
                   </span>
+                  ) : null}
                   <span>Account: {accountLabel(selected)}</span>
                   <span>Deadline: {selected.deadline ? new Date(selected.deadline).toLocaleDateString() : 'N/A'}</span>
                   <span>Received: {formatJstYmdFromIso(selected.task_received_at)}</span>
@@ -1142,10 +1171,14 @@ export default function TaskPool() {
                   <span>Withdrawn: {selected.currency} {Number(selected.withdrawn_amount ?? 0).toFixed(2)}</span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                  {!isAiPlatformWorkKind(selected.work_kind) ? (
+                    <>
                   <span>Upwork connection fee: {selected.currency} {Number(selected.upwork_connection_fee ?? 0).toFixed(2)}</span>
                   <span>Convert fee: {selected.currency} {Number(selected.convert_fee ?? 0).toFixed(2)}</span>
                   <span>Transfer fee: {selected.currency} {Number(selected.transfer_fee ?? 0).toFixed(2)}</span>
                   <span>Upwork fee: {selected.currency} {Number(selected.upwork_fee ?? 0).toFixed(2)}</span>
+                    </>
+                  ) : null}
                   <span>Withdraw fee: {selected.currency} {Number(selected.withdraw_fee ?? 0).toFixed(2)}</span>
                 </div>
               </div>

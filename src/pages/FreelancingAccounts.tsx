@@ -16,7 +16,15 @@ import { useToast } from '@/hooks/use-toast';
 import { FREELANCING_ACCOUNT_SEARCH_COLUMNS } from '@/lib/supabaseSearch';
 import { filterItemsBySearch } from '@/lib/clientSearch';
 import ModuleSearchBar from '@/components/ModuleSearchBar';
-import { isFreelancerPlatform, parseScreenshotUrls, isLikelyImageUrl } from '@/lib/accountPlatforms';
+import {
+  ACCOUNT_PLATFORM_DISPLAY,
+  formatAccountCreatedOn,
+  isFreelancerPlatform,
+  isProfileAccountPlatform,
+  maskSsn,
+  parseScreenshotUrls,
+  isLikelyImageUrl,
+} from '@/lib/accountPlatforms';
 import { formatBirthday } from '@/lib/identityDocuments';
 import { paymentProviderLabel } from '@/lib/paymentAccounts';
 import type { PaymentAccount } from '@/lib/paymentAccountModel';
@@ -67,26 +75,13 @@ interface FreelancingAccount {
   backup_codes: string | null;
   authenticator_enabled: boolean | null;
   screenshot_urls: string[] | null;
+  account_photo_url: string | null;
+  recovery_email: string | null;
+  ssn: string | null;
+  account_created_on: string | null;
 }
 
-const PLATFORMS: Record<string, { label: string; color: string; icon: string }> = {
-  upwork: { label: 'Upwork', color: 'bg-emerald-500', icon: '💼' },
-  freelancer: { label: 'Freelancer', color: 'bg-blue-500', icon: '🌐' },
-  fiverr: { label: 'Fiverr', color: 'bg-emerald-600', icon: '🎯' },
-  guru: { label: 'Guru', color: 'bg-indigo-500', icon: '🧑‍💻' },
-  toptal: { label: 'Toptal', color: 'bg-violet-500', icon: '⭐' },
-  linkedin: { label: 'LinkedIn', color: 'bg-blue-600', icon: '🔗' },
-  other: { label: 'Other', color: 'bg-muted-foreground', icon: '📋' },
-  gmail: { label: 'Gmail', color: 'bg-red-500', icon: '✉️' },
-  outlook: { label: 'Outlook', color: 'bg-sky-600', icon: '📧' },
-  microsoft_teams: { label: 'Microsoft Teams', color: 'bg-purple-600', icon: '👥' },
-  telegram: { label: 'Telegram', color: 'bg-sky-500', icon: '✈️' },
-  whatsapp: { label: 'WhatsApp', color: 'bg-green-600', icon: '💬' },
-  discord: { label: 'Discord', color: 'bg-indigo-600', icon: '🎮' },
-  github: { label: 'GitHub', color: 'bg-neutral-800', icon: '🐙' },
-  dropbox: { label: 'Dropbox', color: 'bg-blue-700', icon: '📦' },
-  general: { label: 'General', color: 'bg-slate-600', icon: '📌' },
-};
+const PLATFORMS = ACCOUNT_PLATFORM_DISPLAY;
 
 const BADGES: Record<string, string> = {
   top_rated: 'Top Rated',
@@ -147,6 +142,7 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
   };
   const acc = account;
   const accFreelancer = isFreelancerPlatform(acc.platform);
+  const accProfile = isProfileAccountPlatform(acc.platform);
   const galleryShots = parseScreenshotUrls(acc.screenshot_urls);
   const locationParts = [acc.address, acc.city, acc.state, acc.zip].filter(Boolean);
   const fullAddress = locationParts.join(', ');
@@ -181,7 +177,10 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
             </Button>
           </div>
           {acc.profile_title && <p className="text-base text-foreground/80">{acc.profile_title}</p>}
-          {acc.created_at && <p className="text-xs text-muted-foreground">Created {new Date(acc.created_at).toLocaleString()}</p>}
+          {formatAccountCreatedOn(acc.account_created_on) && (
+            <p className="text-xs text-muted-foreground">Account created {formatAccountCreatedOn(acc.account_created_on)}</p>
+          )}
+          {acc.created_at && <p className="text-xs text-muted-foreground">Added {new Date(acc.created_at).toLocaleString()}</p>}
         </div>
         {accFreelancer && (
           <div className="flex flex-wrap items-center gap-2">
@@ -210,13 +209,19 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
 
       <Separator />
 
+      {accProfile && acc.account_photo_url && (
+        <DetailSection icon={Image} title="Account photo">
+          <img src={acc.account_photo_url} alt="Account photo" className="h-32 w-32 rounded-full border object-cover" />
+        </DetailSection>
+      )}
+
       {accFreelancer && acc.profile_screenshot_url && (
         <DetailSection icon={Image} title="Profile Screenshot">
           <img src={acc.profile_screenshot_url} alt="Profile screenshot" className="rounded-lg border max-h-64 object-cover w-full" />
         </DetailSection>
       )}
 
-      {!accFreelancer && galleryShots.length > 0 && (
+      {!accProfile && galleryShots.length > 0 && (
         <DetailSection icon={Image} title="Screenshots">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {galleryShots.map((url, i) => (
@@ -280,9 +285,15 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
 
       <Separator />
 
-      {(fullAddress || acc.timezone || (accFreelancer && acc.anydesk_id) || acc.country || acc.birthday) && (
+      {(fullAddress || acc.timezone || (accFreelancer && acc.anydesk_id) || acc.country || acc.birthday || (accProfile && acc.ssn)) && (
         <DetailSection icon={MapPin} title={accFreelancer ? 'Location & Access' : 'Location'}>
           <div className="space-y-1">
+            {accProfile && acc.ssn && maskSsn(acc.ssn) && (
+              <div className="flex gap-3 py-1 items-center">
+                <span className="text-sm font-medium text-muted-foreground min-w-[140px]">SSN</span>
+                <span className="text-sm text-foreground/80 flex-1 min-w-0 font-mono">{maskSsn(acc.ssn)}</span>
+              </div>
+            )}
             {formatBirthday(acc.birthday) && (
               <div className="flex gap-3 py-1 items-center">
                 <span className="text-sm font-medium text-muted-foreground min-w-[140px]">Birthday</span>
@@ -332,11 +343,13 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
         </DetailSection>
       )}
 
-      {(acc.verified_status || acc.verified_date || acc.uploaded_id_card_url) && (
+      {(acc.verified_status || acc.uploaded_id_card_url) && (
         <DetailSection icon={Shield} title="Verification">
           <div className="space-y-2">
             <InfoRow label="Verified" value={acc.verified_status ? 'Yes' : 'No'} />
-            <InfoRow label="Verified Date" value={acc.verified_date ? new Date(acc.verified_date).toLocaleDateString() : null} />
+            {acc.verified_status && (
+              <InfoRow label="Verified Date" value={acc.verified_date ? new Date(acc.verified_date).toLocaleDateString() : null} />
+            )}
             {acc.uploaded_id_card_url && (
               <div className="pt-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -352,7 +365,7 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
         </DetailSection>
       )}
 
-      {!accFreelancer && (acc.authenticator_enabled != null || !!acc.backup_codes) && (
+      {!accProfile && (acc.authenticator_enabled != null || !!acc.backup_codes) && (
         <DetailSection icon={Shield} title="Security">
           {acc.authenticator_enabled != null && (
             <InfoRow label="Authenticator (2FA)" value={acc.authenticator_enabled ? 'Enabled' : 'Not enabled'} />
@@ -394,7 +407,7 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
               </Button>
             </div>
           )}
-          {accFreelancer && acc.linkedin_url && (
+          {accProfile && acc.linkedin_url && (
             <div className="inline-flex items-center gap-1">
               <a href={acc.linkedin_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
                 <Linkedin className="h-4 w-4" />LinkedIn
@@ -414,7 +427,7 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
               </Button>
             </div>
           )}
-          {!acc.profile_url && !(accFreelancer && acc.github_url) && !(accFreelancer && acc.linkedin_url) && !(accFreelancer && acc.portfolio_url) && (
+          {!acc.profile_url && !(accFreelancer && acc.github_url) && !(accProfile && acc.linkedin_url) && !(accFreelancer && acc.portfolio_url) && (
             <p className="text-sm text-muted-foreground">No links available</p>
           )}
         </div>
@@ -427,6 +440,15 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
               <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0 break-all">{acc.connected_email}</span>
               <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0" onClick={() => void copyText(acc.connected_email!, 'Email')} title="Copy email">
+                <Copy className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
+          {accProfile && acc.recovery_email && (
+            <div className="flex min-w-0 max-w-full items-center gap-1 text-sm text-foreground/80">
+              <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 break-all">Recovery: {acc.recovery_email}</span>
+              <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0" onClick={() => void copyText(acc.recovery_email!, 'Recovery email')} title="Copy recovery email">
                 <Copy className="h-3.5 w-3.5" />
               </Button>
             </div>
@@ -444,7 +466,7 @@ function AccountDetail({ account, paymentAccount }: { account: FreelancingAccoun
         </div>
       </DetailSection>
 
-      {(accFreelancer || acc.connected_payment_type || paymentAccount) && (
+      {(accProfile || acc.connected_payment_type || paymentAccount) && (
         <DetailSection icon={CreditCard} title="Payment">
           <div className="space-y-1">
             <InfoRow label="Payment Type" value={acc.connected_payment_type ? acc.connected_payment_type.replace('_', ' ') : null} />
@@ -615,7 +637,7 @@ export default function FreelancingAccounts() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h2 className="text-2xl font-semibold tracking-tight text-foreground">Accounts</h2>
-          <p className="text-sm text-muted-foreground">Freelancing profiles, workspace tools, and payment payout accounts</p>
+          <p className="text-sm text-muted-foreground">Freelancing profiles, AI training platforms, workspace tools, and payment payout accounts</p>
         </div>
         {view !== 'detail' && (
           <ModuleSearchBar
@@ -742,6 +764,7 @@ export default function FreelancingAccounts() {
                       {acc.account_identifier && <p className="break-all font-mono text-xs">{acc.account_identifier}</p>}
                       {acc.connected_phone && <p>Phone: {acc.connected_phone}</p>}
                       {acc.email && <p>Email: {acc.email}</p>}
+                      {formatAccountCreatedOn(acc.account_created_on) && <p>Created: {formatAccountCreatedOn(acc.account_created_on)}</p>}
                       {acc.id_card_drive_url && (
                         <a
                           href={acc.id_card_drive_url}
