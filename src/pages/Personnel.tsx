@@ -19,6 +19,9 @@ import { cn } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { parseProfileBlocks, type ProfileBlock, type WorkHistoryEntry } from '@/lib/personnelProfileBlocks';
 import { ImportantNoteCard } from '@/components/ImportantNoteCard';
+import { PERSONNEL_ROLES, PERSONNEL_ROLES_MAP, isAccountOwnerRole } from '@/lib/personnelRoles';
+import { PersonnelLinkedAccounts, type LinkedFreelancingAccount, type LinkedPaymentAccount } from '@/components/PersonnelLinkedAccounts';
+import { ResumeDetailLayout } from '@/components/ResumeDetailLayout';
 
 interface PersonnelItem {
   id: string;
@@ -87,18 +90,10 @@ interface PersonnelItem {
 }
 
 const SEX_OPTIONS: Record<string, string> = { male: 'Male', female: 'Female', other: 'Other' };
-interface UniEntry { name: string; course: string; start_date: string; end_date: string }
+interface UniEntry { name: string; course: string; level?: string; start_date: string; end_date: string }
 
-const ROLES = [
-  { value: 'caller', label: 'Caller', icon: '📞', color: 'bg-blue-500' },
-  { value: 'developer_for_job', label: 'Developer For Job', icon: '🧑‍💼', color: 'bg-cyan-500' },
-  { value: 'developer', label: 'Developer', icon: '💻', color: 'bg-emerald-500' },
-  { value: 'broker', label: 'Broker', icon: '🤝', color: 'bg-amber-500' },
-  { value: 'recruiter', label: 'Recruiter', icon: '🎯', color: 'bg-rose-500' },
-  { value: 'friend', label: 'Friend', icon: '👋', color: 'bg-violet-500' },
-];
-
-const ROLES_MAP: Record<string, typeof ROLES[0]> = Object.fromEntries(ROLES.map(r => [r.value, r]));
+const ROLES = PERSONNEL_ROLES;
+const ROLES_MAP = PERSONNEL_ROLES_MAP;
 const MARRIAGE: Record<string, string> = { single: 'Single', married: 'Married', divorced: 'Divorced', widowed: 'Widowed' };
 const MET_PLACES: Record<string, string> = { skype: 'Skype', discord: 'Discord', email: 'Email', linkedin: 'LinkedIn', fiverr: 'Fiverr', freelancer: 'Freelancer', upwork: 'Upwork', telegram: 'Telegram', whatsapp: 'WhatsApp', other: 'Other' };
 const EMPLOYMENT: Record<string, string> = { 'full-time': 'Full-time', 'part-time': 'Part-time', not_employed: 'Not Employed' };
@@ -188,6 +183,8 @@ export default function Personnel() {
   const idParam = searchParams.get('id')?.trim() ?? '';
   const lastOpenedPersonnelIdParam = useRef<string | null>(null);
   const [people, setPeople] = useState<PersonnelItem[]>([]);
+  const [linkedAccounts, setLinkedAccounts] = useState<Array<LinkedFreelancingAccount & { personnel_id?: string | null }>>([]);
+  const [linkedPayments, setLinkedPayments] = useState<Array<LinkedPaymentAccount & { personnel_id?: string | null }>>([]);
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<View>('roles');
   const [selectedRole, setSelectedRole] = useState<string | null>(null);
@@ -200,10 +197,18 @@ export default function Personnel() {
     (async () => {
       setLoading(true);
       try {
-        const { data, error } = await supabase.from('personnel').select('*').order('created_at', { ascending: false });
+        const [peopleRes, accountsRes, paymentsRes] = await Promise.all([
+          supabase.from('personnel').select('*').order('created_at', { ascending: false }),
+          supabase.from('freelancing_accounts').select('id, platform, username, status, personnel_id'),
+          supabase.from('payment_accounts').select('id, provider, label, personnel_id'),
+        ]);
         if (cancelled) return;
-        if (error) toast({ title: 'Error', description: error.message, variant: 'destructive' });
-        else setPeople(data || []);
+        if (peopleRes.error) toast({ title: 'Error', description: peopleRes.error.message, variant: 'destructive' });
+        else setPeople(peopleRes.data || []);
+        if (accountsRes.error) toast({ title: 'Error loading linked accounts', description: accountsRes.error.message, variant: 'destructive' });
+        else setLinkedAccounts((accountsRes.data as Array<LinkedFreelancingAccount & { personnel_id?: string | null }>) || []);
+        if (paymentsRes.error) toast({ title: 'Error loading linked payment accounts', description: paymentsRes.error.message, variant: 'destructive' });
+        else setLinkedPayments((paymentsRes.data as Array<LinkedPaymentAccount & { personnel_id?: string | null }>) || []);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -307,6 +312,18 @@ export default function Personnel() {
 
         <ImportantNoteCard note={p.important_note} />
 
+        <ResumeDetailLayout>
+
+        {isAccountOwnerRole(p.role) ? (
+        <div className="space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Linked accounts</p>
+          <PersonnelLinkedAccounts
+            accounts={linkedAccounts.filter((a) => a.personnel_id === p.id)}
+            paymentAccounts={linkedPayments.filter((a) => a.personnel_id === p.id)}
+          />
+        </div>
+        ) : null}
+
         {isDeveloperForJob ? (
           profileBlocks.length > 0 ? (
             <div className="space-y-2">
@@ -327,8 +344,6 @@ export default function Personnel() {
         ) : (
           p.overview ? <div className="bg-muted/50 rounded-lg p-4"><p className="text-sm text-foreground/80 whitespace-pre-line">{p.overview}</p></div> : null
         )}
-
-        <Separator />
 
         {p.main_skill_list && <DetailSection icon={Star} title="Main Skills"><div className="flex flex-wrap gap-2">{p.main_skill_list.split(',').map((s, i) => <Badge key={i} variant="secondary" className="text-sm font-normal">{s.trim()}</Badge>)}</div></DetailSection>}
 
@@ -397,7 +412,7 @@ export default function Personnel() {
           {(() => { const unis = parseUniversities(p.universities); return unis.length > 0 ? unis.map((u, i) => (
             <div key={i} className="mb-2 p-2 bg-muted/30 rounded">
               <p className="text-sm font-medium">{u.name}</p>
-              {u.course && <p className="text-xs text-muted-foreground">{u.course}</p>}
+              {u.course && <p className="text-xs text-muted-foreground">{u.course}{u.level ? ` · ${u.level}` : ''}</p>}
               {(u.start_date || u.end_date) && <p className="text-xs text-muted-foreground">{u.start_date} – {u.end_date || 'Present'}</p>}
             </div>
           )) : null; })()}
@@ -457,8 +472,6 @@ export default function Personnel() {
           p.achievements ? <DetailSection icon={Star} title="Achievements"><div className="prose prose-sm max-w-none text-foreground/80 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5" dangerouslySetInnerHTML={{ __html: p.achievements }} /></DetailSection> : null
         )}
 
-        <Separator />
-
         <DetailSection icon={Briefcase} title="Work">
           <InfoRow label="Working Project" value={p.working_project_name} />
           <InfoRow label="Met Place" value={MET_PLACES[p.met_place || ''] || p.met_place} />
@@ -516,7 +529,8 @@ export default function Personnel() {
           {p.activity_notes && <div className="mt-2"><p className="text-xs font-semibold text-muted-foreground mb-1">Activity Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{p.activity_notes}</p></div>}
         </DetailSection>
 
-        {p.notes && (<><Separator /><div><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{p.notes}</p></div></>)}
+        {p.notes && (<div><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{p.notes}</p></div>)}
+        </ResumeDetailLayout>
       </div>
     );
   };
@@ -550,12 +564,7 @@ export default function Personnel() {
         </div>
       </div>
 
-      {people.length === 0 ? (
-        <div className="rounded-lg border bg-card py-12 text-center">
-          <p className="text-lg font-medium text-foreground">No personnel</p>
-          <p className="mt-1 text-sm text-muted-foreground">Personnel are managed by admins</p>
-        </div>
-      ) : searchFilteredPeople.length === 0 ? (
+      {searchInput.trim() && searchFilteredPeople.length === 0 ? (
         <div className="rounded-lg border bg-card py-12 text-center">
           <p className="text-lg font-medium text-foreground">No matching personnel</p>
           <p className="mt-1 text-sm text-muted-foreground">Try different keywords or clear the search.</p>
@@ -572,7 +581,7 @@ export default function Personnel() {
 
       {view === 'roles' && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-          {roleList.filter(r => r.count > 0).map(r => (
+          {roleList.map(r => (
             <Card key={r.value} className="cursor-pointer transition-all hover:shadow-md hover:border-primary/30 group" onClick={() => goToList(r.value)}>
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <div className="flex items-center gap-3">

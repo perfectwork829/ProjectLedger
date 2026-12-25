@@ -38,6 +38,7 @@ import { suggestedTimezoneForCountry } from '@/lib/timezones';
 import { CountrySelect } from '@/components/CountrySelect';
 import { TimezoneSelect } from '@/components/TimezoneSelect';
 import { ImportantNoteCard } from '@/components/ImportantNoteCard';
+import { ResumeDetailLayout } from '@/components/ResumeDetailLayout';
 
 interface Client {
   id: string;
@@ -727,17 +728,8 @@ export default function AdminClients() {
 
         <ImportantNoteCard note={c.important_note} />
 
+        <ResumeDetailLayout>
         {c.overview && <div className="bg-muted/50 rounded-lg p-4"><p className="text-sm text-foreground/80 whitespace-pre-line">{c.overview}</p></div>}
-
-        <Separator />
-
-        {(c.budget || c.payment_terms) && (
-          <DetailSection icon={DollarSign} title="Budget & Payment">
-            <InfoRow label="Budget" value={c.budget} />
-            <InfoRow label="Payment Terms" value={c.payment_terms} />
-          </DetailSection>
-        )}
-
         {c.main_skill_list && <DetailSection icon={Star} title="Main Skills"><div className="flex flex-wrap gap-2">{c.main_skill_list.split(',').map((s, i) => <Badge key={i} variant="outline" className="text-sm font-normal">{s.trim()}</Badge>)}</div></DetailSection>}
 
         {(c.hourly_rate_main || c.hourly_rate_discussed || c.expected_monthly_salary || c.preferred_payments) && (
@@ -785,6 +777,12 @@ export default function AdminClients() {
           </div>
         </DetailSection>
 
+        {c.resume_cv_url && (
+          <DetailSection icon={Briefcase} title="Resume/CV">
+            <a href={c.resume_cv_url} target="_blank" rel="noopener noreferrer" className="text-sm text-primary hover:underline">View Document</a>
+          </DetailSection>
+        )}
+
         <DetailSection icon={User} title="Personal Details">
           <InfoRow label="Birthday" value={formatBirthday(c.birthday)} />
           <InfoRow label="Weight" value={c.weight} />
@@ -818,6 +816,12 @@ export default function AdminClients() {
         </DetailSection>
 
         {c.skills && <DetailSection icon={Star} title="Skills"><div className="flex flex-wrap gap-2">{c.skills.split(',').map((s, i) => <Badge key={i} variant="secondary" className="text-sm font-normal">{s.trim()}</Badge>)}</div></DetailSection>}
+        {(c.budget || c.payment_terms) && (
+          <DetailSection icon={DollarSign} title="Budget & Payment">
+            <InfoRow label="Budget" value={c.budget} />
+            <InfoRow label="Payment Terms" value={c.payment_terms} />
+          </DetailSection>
+        )}
         {c.achievements && <DetailSection icon={Star} title="Achievements"><div className="prose prose-sm max-w-none text-foreground/80 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5" dangerouslySetInnerHTML={{ __html: c.achievements }} /></DetailSection>}
         <DetailSection icon={Briefcase} title="Project history">
           <div className="space-y-4">
@@ -835,8 +839,6 @@ export default function AdminClients() {
           </div>
         </DetailSection>
 
-        <Separator />
-
         <DetailSection icon={Briefcase} title="Work">
           <InfoRow label="Working Project" value={c.working_project_name} />
           <InfoRow label="Met Place" value={MET_PLACES.find(m => m.value === c.met_place)?.label || c.met_place} />
@@ -846,7 +848,8 @@ export default function AdminClients() {
           {c.activity_notes && <div className="mt-2"><p className="text-xs font-semibold text-muted-foreground mb-1">Activity Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{c.activity_notes}</p></div>}
         </DetailSection>
 
-        {c.notes && (<><Separator /><div><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{c.notes}</p></div></>)}
+        {c.notes && (<div><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{c.notes}</p></div>)}
+        </ResumeDetailLayout>
       </div>
     );
   };

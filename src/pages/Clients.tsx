@@ -20,6 +20,7 @@ import { ClientLinkedTasksSection } from '@/components/ClientLinkedTasksSection'
 import { CLIENT_SEARCH_COLUMNS } from '@/lib/supabaseSearch';
 import { filterItemsBySearch } from '@/lib/clientSearch';
 import { ImportantNoteCard } from '@/components/ImportantNoteCard';
+import { ResumeDetailLayout } from '@/components/ResumeDetailLayout';
 
 interface ClientItem {
   id: string;
@@ -269,17 +270,8 @@ export default function Clients() {
 
         <ImportantNoteCard note={c.important_note} />
 
+        <ResumeDetailLayout>
         {c.overview && <div className="bg-muted/50 rounded-lg p-4"><p className="text-sm text-foreground/80 whitespace-pre-line">{c.overview}</p></div>}
-
-        <Separator />
-
-        {(c.budget || c.payment_terms) && (
-          <DetailSection icon={DollarSign} title="Budget & Payment">
-            <InfoRow label="Budget" value={c.budget} />
-            <InfoRow label="Payment Terms" value={c.payment_terms} />
-          </DetailSection>
-        )}
-
         {c.main_skill_list && <DetailSection icon={Star} title="Main Skills"><div className="flex flex-wrap gap-2">{c.main_skill_list.split(',').map((s, i) => <Badge key={i} variant="secondary" className="text-sm font-normal">{s.trim()}</Badge>)}</div></DetailSection>}
 
         {(c.hourly_rate_main || c.hourly_rate_discussed || c.expected_monthly_salary) && (
@@ -361,6 +353,12 @@ export default function Clients() {
         </DetailSection>
 
         {c.skills && <DetailSection icon={Star} title="Skills"><div className="flex flex-wrap gap-2">{c.skills.split(',').map((s, i) => <Badge key={i} variant="secondary" className="text-sm font-normal">{s.trim()}</Badge>)}</div></DetailSection>}
+        {(c.budget || c.payment_terms) && (
+          <DetailSection icon={DollarSign} title="Budget & Payment">
+            <InfoRow label="Budget" value={c.budget} />
+            <InfoRow label="Payment Terms" value={c.payment_terms} />
+          </DetailSection>
+        )}
         {c.achievements && <DetailSection icon={Star} title="Achievements"><div className="prose prose-sm max-w-none text-foreground/80 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5" dangerouslySetInnerHTML={{ __html: c.achievements }} /></DetailSection>}
         <DetailSection icon={Briefcase} title="Project history">
           <div className="space-y-4">
@@ -378,8 +376,6 @@ export default function Clients() {
           </div>
         </DetailSection>
 
-        <Separator />
-
         <DetailSection icon={Briefcase} title="Work">
           <InfoRow label="Working Project" value={c.working_project_name} />
           <InfoRow label="Met Place" value={MET_PLACES[c.met_place || ''] || c.met_place} />
@@ -388,7 +384,8 @@ export default function Clients() {
           {c.activity_notes && <div className="mt-2"><p className="text-xs font-semibold text-muted-foreground mb-1">Activity Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{c.activity_notes}</p></div>}
         </DetailSection>
 
-        {c.notes && (<><Separator /><div><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{c.notes}</p></div></>)}
+        {c.notes && (<div><p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">Notes</p><p className="text-sm text-foreground/80 whitespace-pre-line">{c.notes}</p></div>)}
+        </ResumeDetailLayout>
       </div>
     );
   };

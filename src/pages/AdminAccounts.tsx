@@ -28,7 +28,7 @@ import {
   Plus, Pencil, Trash2, ExternalLink, Eye, EyeOff, ChevronRight, ArrowLeft,
   Award, Star, Clock, Briefcase, GraduationCap, Trophy, MessageSquare,
   Image, FolderKanban, MapPin, Shield, CreditCard, Mail, Phone, Copy,
-  CheckCircle, XCircle, Github, Linkedin, Wallet,
+  CheckCircle, XCircle, Github, Linkedin, Wallet, Users,
 } from 'lucide-react';
 import FileUpload from '@/components/FileUpload';
 import PhoneInput from '@/components/PhoneInput';
@@ -62,10 +62,32 @@ import { canonicalCountryNameOrLegacy } from '@/lib/countries';
 import { canonicalTimezoneOrLegacy, suggestedTimezoneForCountry } from '@/lib/timezones';
 import { FREELANCING_ACCOUNT_SEARCH_COLUMNS } from '@/lib/supabaseSearch';
 import { filterItemsBySearch } from '@/lib/clientSearch';
+import { ImportantNoteCard } from '@/components/ImportantNoteCard';
+import { ResumeDetailLayout } from '@/components/ResumeDetailLayout';
+import { UniversityHistoryEditor, WorkHistoryEditor, ProjectHistoryEditor } from '@/components/AccountHistoryEditors';
+import {
+  LINKEDIN_CONNECTION_OPTIONS,
+  PERSONNEL_ACCOUNT_SELECT,
+  parseAccountProjectHistory,
+  parseAccountUniversities,
+  parseAccountWorkHistory,
+  universitiesFromPersonnel,
+  workHistoryFromPersonnel,
+  type AccountProjectHistory,
+  type AccountUniversity,
+  type AccountWorkHistory,
+  type PersonnelAccountSource,
+} from '@/lib/accountPersonnel';
+import {
+  ACCOUNT_OWNER_ROLE_HINT,
+  isAccountOwnerRole,
+  personnelFullName,
+  personnelRoleLabel,
+} from '@/lib/personnelRoles';
 
 function accountSaveErrorMessage(message: string): string {
-  if (/account_photo_url|recovery_email|\bssn\b|account_created_on/i.test(message)) {
-    return `${message} Apply supabase/migrations/20261225120000_ai_platform_accounts_and_tasks.sql in the Supabase SQL editor, then save again.`;
+  if (/account_photo_url|recovery_email|\bssn\b|account_created_on|personnel_id|first_name|universities_json|project_history_json/i.test(message)) {
+    return `${message} Apply the latest account migrations in the Supabase SQL editor, then save again.`;
   }
   return message;
 }
@@ -122,6 +144,15 @@ export interface FreelancingAccount {
   recovery_email: string | null;
   ssn: string | null;
   account_created_on: string | null;
+  personnel_id: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  important_note: string | null;
+  resume_url: string | null;
+  linkedin_connection_status: string | null;
+  universities_json: unknown;
+  work_history_json: unknown;
+  project_history_json: unknown;
 }
 
 const FREELANCING_PLATFORM_OPTIONS = [
@@ -169,6 +200,7 @@ const PAYMENT_TYPES = [
   { value: 'paypal', label: 'PayPal' },
   { value: 'wise', label: 'Wise' },
   { value: 'payoneer', label: 'Payoneer' },
+  { value: 'stripe', label: 'Stripe' },
   { value: 'bank_transfer', label: 'Bank Transfer' },
   { value: 'po', label: 'PO (Purchase Order)' },
   { value: 'other', label: 'Other' },
@@ -219,11 +251,16 @@ const emptyForm = {
   birthday: '', country: '', backup_codes: '', authenticator_enabled: false,
   screenshot_urls: [] as string[],
   account_photo_url: '', recovery_email: '', ssn: '', account_created_on: '',
+  personnel_id: '', first_name: '', last_name: '', important_note: '',
+  resume_url: '', linkedin_connection_status: '',
+  universities: [] as AccountUniversity[],
+  work_history: [] as AccountWorkHistory[],
+  project_history: [] as AccountProjectHistory[],
 };
 
 type View = 'platforms' | 'list' | 'detail';
 
-type AccountHub = 'categories' | 'freelancing' | 'ai' | 'workspace' | 'payment';
+type AccountHub = 'categories' | 'freelancing' | 'ai' | 'workspace' | 'payment' | 'people';
 
 type PaymentView = 'list' | 'detail';
 
@@ -266,7 +303,10 @@ export default function AdminAccounts() {
   };
   const location = useLocation();
   const [accounts, setAccounts] = useState<FreelancingAccount[]>([]);
+  const [personnel, setPersonnel] = useState<PersonnelAccountSource[]>([]);
   const [paymentRecords, setPaymentRecords] = useState<PaymentAccount[]>([]);
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
+  const [personFilter, setPersonFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [formTab, setFormTab] = useState('basic');
@@ -295,16 +335,25 @@ export default function AdminAccounts() {
   const [paymentSaving, setPaymentSaving] = useState(false);
 
   const fetchAccounts = async () => {
-    const [accountsRes, paymentsRes] = await Promise.all([
+    const [accountsRes, paymentsRes, personnelRes] = await Promise.all([
       supabase.from('freelancing_accounts').select('*').order('created_at', { ascending: false }),
       supabase.from('payment_accounts').select('*').order('provider'),
+      supabase.from('personnel').select(PERSONNEL_ACCOUNT_SELECT).order('first_name'),
     ]);
+    setPersonnel((personnelRes.data as PersonnelAccountSource[]) || []);
+    if (personnelRes.error) {
+      toast({ title: 'Error loading personnel', description: personnelRes.error.message, variant: 'destructive' });
+    }
     if (accountsRes.error) {
       toast({ title: 'Error loading accounts', description: accountsRes.error.message, variant: 'destructive' });
     } else {
       setAccounts(accountsRes.data || []);
     }
-    setPaymentRecords((paymentsRes.data as PaymentAccount[]) || []);
+    if (paymentsRes.error) {
+      toast({ title: 'Error loading payment accounts', description: paymentsRes.error.message, variant: 'destructive' });
+    } else {
+      setPaymentRecords((paymentsRes.data as PaymentAccount[]) || []);
+    }
     setLoading(false);
   };
 
@@ -336,21 +385,92 @@ export default function AdminAccounts() {
 
   const paymentSearchFiltered = useMemo(() => {
     const q = searchInput.trim().toLowerCase();
-    if (!q) return paymentRecords;
-    return paymentRecords.filter(
-      (p) =>
-        (p.label && p.label.toLowerCase().includes(q)) ||
-        p.provider.toLowerCase().includes(q) ||
-        (p.account_identifier && p.account_identifier.toLowerCase().includes(q)) ||
-        (p.email && p.email.toLowerCase().includes(q)) ||
-        (p.notes && p.notes.toLowerCase().includes(q)) ||
-        (p.full_name && p.full_name.toLowerCase().includes(q)),
-    );
-  }, [paymentRecords, searchInput]);
+    const searched = !q
+      ? paymentRecords
+      : paymentRecords.filter(
+          (p) =>
+            (p.label && p.label.toLowerCase().includes(q)) ||
+            p.provider.toLowerCase().includes(q) ||
+            (p.account_identifier && p.account_identifier.toLowerCase().includes(q)) ||
+            (p.email && p.email.toLowerCase().includes(q)) ||
+            (p.notes && p.notes.toLowerCase().includes(q)) ||
+            (p.full_name && p.full_name.toLowerCase().includes(q)),
+        );
+    if (accountHub === 'people' && selectedPersonId === 'unassigned') {
+      return searched.filter((p) => !p.personnel_id);
+    }
+    if (accountHub === 'people' && selectedPersonId) {
+      return searched.filter((p) => p.personnel_id === selectedPersonId);
+    }
+    if (personFilter !== 'all') {
+      return searched.filter((p) => (personFilter === 'unassigned' ? !p.personnel_id : p.personnel_id === personFilter));
+    }
+    return searched;
+  }, [paymentRecords, searchInput, accountHub, selectedPersonId, personFilter]);
+
+  const personById = (id: string | null | undefined) => personnel.find((p) => p.id === id) || null;
+  const accountOwners = personnel.filter((p) => isAccountOwnerRole(p.role));
+  const personLabel = (id: string | null | undefined) => {
+    const person = personById(id);
+    return person ? personnelFullName(person) : 'Unassigned';
+  };
+  const ownersForSelect = (currentId: string) => {
+    if (!currentId || accountOwners.some((p) => p.id === currentId)) return accountOwners;
+    const current = personById(currentId);
+    return current ? [...accountOwners, current] : accountOwners;
+  };
+
+  const PersonFilterSelect = (
+    <Select value={personFilter} onValueChange={setPersonFilter}>
+      <SelectTrigger className="w-[220px]">
+        <SelectValue placeholder="Filter by person" />
+      </SelectTrigger>
+      <SelectContent className="max-h-72">
+        <SelectItem value="all">All people</SelectItem>
+        <SelectItem value="unassigned">Unassigned</SelectItem>
+        {accountOwners.map((p) => (
+          <SelectItem key={p.id} value={p.id}>
+            {personnelFullName(p)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+
+  const applyPersonnelToForm = (personId: string) => {
+    const person = personById(personId);
+    setForm((prev) => {
+      if (!person) return { ...prev, personnel_id: personId };
+      return {
+        ...prev,
+        personnel_id: person.id,
+        first_name: person.first_name || '',
+        last_name: person.last_name || '',
+        profile_title: person.title || prev.profile_title,
+        profile_overview: person.overview || prev.profile_overview,
+        skills: person.skills || person.main_skill_list || prev.skills,
+        country: person.country || prev.country,
+        timezone: person.timezone || prev.timezone,
+        birthday: person.birthday ? person.birthday.slice(0, 10) : prev.birthday,
+        linkedin_url: person.linkedin_url || prev.linkedin_url,
+        github_url: person.github_url || prev.github_url,
+        resume_url: person.resume_cv_url || prev.resume_url,
+        important_note: person.important_note || prev.important_note,
+        account_photo_url: person.profile_photo_url || prev.account_photo_url,
+        connected_email: person.email || prev.connected_email,
+        telephone: person.phone_number || prev.telephone,
+        address: person.address || prev.address,
+        universities: universitiesFromPersonnel(person.universities),
+        work_history: workHistoryFromPersonnel(person.working_history),
+      };
+    });
+  };
 
   const openCreate = (platform?: string) => {
     setEditingId(null);
-    setForm({ ...emptyForm, platform: platform || '' });
+    const personId = selectedPersonId && selectedPersonId !== 'unassigned' ? selectedPersonId : '';
+    setForm({ ...emptyForm, platform: platform || '', personnel_id: personId });
+    if (personId) applyPersonnelToForm(personId);
     setShowSecret(false);
     setShowSecurityAnswer(false);
     setShowAccountPassword(false);
@@ -396,6 +516,15 @@ export default function AdminAccounts() {
       recovery_email: acc.recovery_email || '',
       ssn: acc.ssn || '',
       account_created_on: acc.account_created_on ? acc.account_created_on.slice(0, 10) : '',
+      personnel_id: acc.personnel_id || '',
+      first_name: acc.first_name || '',
+      last_name: acc.last_name || '',
+      important_note: acc.important_note || '',
+      resume_url: acc.resume_url || '',
+      linkedin_connection_status: acc.linkedin_connection_status || '',
+      universities: parseAccountUniversities(acc.universities_json),
+      work_history: parseAccountWorkHistory(acc.work_history_json),
+      project_history: parseAccountProjectHistory(acc.project_history_json),
     });
     setShowSecret(false); setShowSecurityAnswer(false);
     setShowAccountPassword(false); setShowAnydeskPassword(false); setShowSsn(false);
@@ -406,6 +535,18 @@ export default function AdminAccounts() {
   const handleSave = async () => {
     if (!form.platform || !form.username) {
       toast({ title: 'Platform and username are required', variant: 'destructive' });
+      return;
+    }
+    if (!form.personnel_id) {
+      toast({ title: 'Person is required', description: 'Choose the personnel record this account belongs to.', variant: 'destructive' });
+      return;
+    }
+    if (!isAccountOwnerRole(personById(form.personnel_id)?.role)) {
+      toast({
+        title: 'This person cannot own an account',
+        description: `Accounts can only be created for ${ACCOUNT_OWNER_ROLE_HINT}.`,
+        variant: 'destructive',
+      });
       return;
     }
     setSaving(true);
@@ -447,6 +588,15 @@ export default function AdminAccounts() {
         ? form.ssn.trim()
         : null,
       account_created_on: form.account_created_on?.trim() ? form.account_created_on.trim() : null,
+      personnel_id: form.personnel_id,
+      first_name: form.first_name?.trim() || null,
+      last_name: form.last_name?.trim() || null,
+      important_note: form.important_note?.trim() || null,
+      resume_url: form.resume_url?.trim() || null,
+      linkedin_connection_status: form.linkedin_connection_status || null,
+      universities_json: form.universities,
+      work_history_json: form.work_history,
+      project_history_json: form.project_history,
       user_id: user!.id, updated_at: new Date().toISOString(),
     };
 
@@ -501,7 +651,13 @@ export default function AdminAccounts() {
 
   const openPaymentCreate = () => {
     setPaymentEditingId(null);
-    setPaymentForm(emptyPaymentAccountForm());
+    const next = emptyPaymentAccountForm();
+    if (selectedPersonId && selectedPersonId !== 'unassigned') {
+      const person = personById(selectedPersonId);
+      next.personnel_id = selectedPersonId;
+      if (person) next.full_name = personnelFullName(person);
+    }
+    setPaymentForm(next);
     setPaymentDialogOpen(true);
   };
 
@@ -514,6 +670,18 @@ export default function AdminAccounts() {
   const handlePaymentSave = async () => {
     if (!paymentForm.provider || !paymentForm.label) {
       toast({ title: 'Provider and label are required', variant: 'destructive' });
+      return;
+    }
+    if (!paymentForm.personnel_id) {
+      toast({ title: 'Person is required', description: 'Choose the personnel record this payment account belongs to.', variant: 'destructive' });
+      return;
+    }
+    if (!isAccountOwnerRole(personById(paymentForm.personnel_id)?.role)) {
+      toast({
+        title: 'This person cannot own an account',
+        description: `Accounts can only be created for ${ACCOUNT_OWNER_ROLE_HINT}.`,
+        variant: 'destructive',
+      });
       return;
     }
     setPaymentSaving(true);
@@ -557,6 +725,7 @@ export default function AdminAccounts() {
       purchase_way: paymentForm.purchase_way || null,
       credentials_note: paymentForm.credentials_note || null,
       account_created_on: paymentForm.account_created_on?.trim() ? paymentForm.account_created_on.trim() : null,
+      personnel_id: paymentForm.personnel_id,
       disabled_at,
       user_id: user!.id,
       updated_at: new Date().toISOString(),
@@ -597,15 +766,23 @@ export default function AdminAccounts() {
     if (accountHub === 'workspace') {
       return searchFiltered.filter((a) => !isFreelancerPlatform(a.platform) && !isAiPlatform(a.platform));
     }
+    if (accountHub === 'people' && selectedPersonId === 'unassigned') {
+      return searchFiltered.filter((a) => !a.personnel_id);
+    }
+    if (accountHub === 'people' && selectedPersonId) {
+      return searchFiltered.filter((a) => a.personnel_id === selectedPersonId);
+    }
     return [];
-  }, [searchFiltered, accountHub]);
+  }, [searchFiltered, accountHub, selectedPersonId]);
 
   const displayAccounts = useMemo(() => {
+    let rows = accountsInCategory;
+    if (personFilter !== 'all') rows = rows.filter((a) => (personFilter === 'unassigned' ? !a.personnel_id : a.personnel_id === personFilter));
     if (view === 'list' && selectedPlatform) {
-      return accountsInCategory.filter((a) => a.platform === selectedPlatform);
+      return rows.filter((a) => a.platform === selectedPlatform);
     }
-    return accountsInCategory;
-  }, [accountsInCategory, view, selectedPlatform]);
+    return rows;
+  }, [accountsInCategory, view, selectedPlatform, personFilter]);
 
   if (loading) {
     return <div className="flex items-center justify-center py-12"><div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" /></div>;
@@ -639,9 +816,20 @@ export default function AdminAccounts() {
     setSelectedAccountId(null);
     setPaymentView('list');
     setSelectedPaymentId(null);
+    setSelectedPersonId(null);
+    setPersonFilter('all');
     if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
+  };
+
+  const enterPeopleHub = () => {
+    setAccountHub('people');
+    setView('platforms');
+    setSelectedPlatform(null);
+    setSelectedAccountId(null);
+    setSelectedPersonId(null);
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
   };
 
   const enterFreelancingHub = () => {
@@ -676,6 +864,12 @@ export default function AdminAccounts() {
   };
 
   const goToPlatforms = () => {
+    setView('platforms');
+    setSelectedPlatform(null);
+    setSelectedAccountId(null);
+  };
+  const goToPeopleList = () => {
+    setSelectedPersonId(null);
     setView('platforms');
     setSelectedPlatform(null);
     setSelectedAccountId(null);
@@ -721,7 +915,9 @@ export default function AdminAccounts() {
       ? AI_PLATFORM_OPTIONS
       : accountHub === 'workspace'
         ? GENERIC_ACCOUNT_OPTIONS
-        : FREELANCING_PLATFORM_OPTIONS;
+        : accountHub === 'people'
+          ? [...FREELANCING_PLATFORM_OPTIONS, ...AI_PLATFORM_OPTIONS, ...GENERIC_ACCOUNT_OPTIONS]
+          : FREELANCING_PLATFORM_OPTIONS;
 
   // ---- Form Dialog (shared) ----
   const FormDialog = (
@@ -743,6 +939,42 @@ export default function AdminAccounts() {
 
               {/* Basic Tab */}
               <TabsContent value="basic" className="space-y-4 pt-4">
+                <div className="space-y-2">
+                  <Label>Person *</Label>
+                  <Select value={form.personnel_id || undefined} onValueChange={applyPersonnelToForm}>
+                    <SelectTrigger><SelectValue placeholder="Select personnel" /></SelectTrigger>
+                    <SelectContent className="max-h-72">
+                      {ownersForSelect(form.personnel_id).map((p) => (
+                        <SelectItem key={p.id} value={p.id}>
+                          {personnelFullName(p)} · {personnelRoleLabel(p.role)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {accountOwners.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">Add a real resident, developer, developer for job, or caller in Personnel first, then create the account.</p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">Only {ACCOUNT_OWNER_ROLE_HINT} can own accounts.</p>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label>First name</Label>
+                    <Input value={form.first_name} onChange={(e) => set('first_name', e.target.value)} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Last name</Label>
+                    <Input value={form.last_name} onChange={(e) => set('last_name', e.target.value)} />
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label>Title</Label>
+                  <Input value={form.profile_title} onChange={(e) => set('profile_title', e.target.value)} placeholder="e.g. Senior Full-Stack Developer" />
+                </div>
+                <div className="space-y-2">
+                  <Label>Important note</Label>
+                  <Textarea value={form.important_note} onChange={(e) => set('important_note', e.target.value)} rows={3} placeholder="Reminder to read before using this account." />
+                </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>Platform *</Label>
@@ -856,7 +1088,7 @@ export default function AdminAccounts() {
                   </div>
                   </>
                 )}
-                {profileMode && (
+                {identityAccountMode && (
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>Connected Payment Type</Label>
@@ -938,20 +1170,25 @@ export default function AdminAccounts() {
               {/* Profile Tab */}
               <TabsContent value="profile" className="space-y-4 pt-4">
                 <div className="space-y-2">
-                  <Label>{freelancerMode ? 'Profile Title' : 'Display name'}</Label>
-                  <Input value={form.profile_title} onChange={(e) => set('profile_title', e.target.value)} placeholder={freelancerMode ? 'e.g. Senior Full-Stack Developer' : 'Name on account'} />
+                  <Label>Title</Label>
+                  <Input value={form.profile_title} onChange={(e) => set('profile_title', e.target.value)} placeholder="e.g. Senior Full-Stack Developer" />
                 </div>
                 <div className="space-y-2">
-                  <Label>{freelancerMode ? 'Profile Overview' : 'Description'}</Label>
-                  <Textarea value={form.profile_overview} onChange={(e) => set('profile_overview', e.target.value)} placeholder={freelancerMode ? 'Professional summary...' : 'Notes about this account...'} rows={4} />
+                  <Label>Overview</Label>
+                  <Textarea value={form.profile_overview} onChange={(e) => set('profile_overview', e.target.value)} placeholder="Professional summary..." rows={4} />
                 </div>
+                {(identityAccountMode || freelancerMode || aiMode) && (
+                  <>
+                <div className="space-y-2"><Label>Skillset (comma-separated)</Label><Textarea value={form.skills} onChange={(e) => set('skills', e.target.value)} placeholder="React, TypeScript..." rows={2} /></div>
+                <UniversityHistoryEditor value={form.universities} onChange={(universities) => setForm((p) => ({ ...p, universities }))} />
+                <WorkHistoryEditor value={form.work_history} onChange={(work_history) => setForm((p) => ({ ...p, work_history }))} />
+                <ProjectHistoryEditor value={form.project_history} onChange={(project_history) => setForm((p) => ({ ...p, project_history }))} />
+                  </>
+                )}
                 {freelancerMode && (
                   <>
-                <div className="space-y-2"><Label>Skills (comma-separated)</Label><Textarea value={form.skills} onChange={(e) => set('skills', e.target.value)} placeholder="React, TypeScript..." rows={2} /></div>
-                <div className="space-y-2"><Label>Employment History</Label><Textarea value={form.employment_history} onChange={(e) => set('employment_history', e.target.value)} rows={3} /></div>
                 <div className="space-y-2"><Label>Achievements</Label><Textarea value={form.achievements} onChange={(e) => set('achievements', e.target.value)} rows={3} /></div>
                 <div className="space-y-2"><Label>Certifications</Label><Textarea value={form.certifications} onChange={(e) => set('certifications', e.target.value)} rows={2} /></div>
-                <div className="space-y-2"><Label>Recent Projects</Label><Textarea value={form.recent_projects} onChange={(e) => set('recent_projects', e.target.value)} rows={3} /></div>
                 <div className="space-y-2"><Label>Reviews / Feedback</Label><Textarea value={form.reviews} onChange={(e) => set('reviews', e.target.value)} rows={3} /></div>
                   </>
                 )}
@@ -995,7 +1232,25 @@ export default function AdminAccounts() {
                   </>
                 )}
                 {identityAccountMode && (
+                  <>
                   <div className="space-y-2"><Label>LinkedIn URL</Label><Input value={form.linkedin_url} onChange={(e) => set('linkedin_url', e.target.value)} placeholder="https://linkedin.com/in/..." /></div>
+                  <div className="space-y-2">
+                    <Label>LinkedIn connection</Label>
+                    <Select value={form.linkedin_connection_status || undefined} onValueChange={(v) => set('linkedin_connection_status', v)}>
+                      <SelectTrigger><SelectValue placeholder="Connected or not connected" /></SelectTrigger>
+                      <SelectContent>
+                        {LINKEDIN_CONNECTION_OPTIONS.map((o) => (
+                          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Resume</Label>
+                    <FileUpload value={form.resume_url} onChange={(url) => set('resume_url', url)} folder="account-resumes" accept=".pdf,.doc,.docx,image/*" label="Upload resume" />
+                    <Input value={form.resume_url} onChange={(e) => set('resume_url', e.target.value)} placeholder="Or paste resume URL" />
+                  </div>
+                  </>
                 )}
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2"><Label>Email (login / connected)</Label><Input type="email" value={form.connected_email} onChange={(e) => set('connected_email', e.target.value)} /></div>
@@ -1069,6 +1324,29 @@ export default function AdminAccounts() {
         </DialogHeader>
         <div className="space-y-4 pt-2">
           <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2 sm:col-span-2">
+              <Label>Person *</Label>
+              <Select
+                value={paymentForm.personnel_id || undefined}
+                onValueChange={(v) => {
+                  const person = personById(v);
+                  setPaymentForm((prev) => ({
+                    ...prev,
+                    personnel_id: v,
+                    full_name: prev.full_name || (person ? personnelFullName(person) : ''),
+                  }));
+                }}
+              >
+                <SelectTrigger><SelectValue placeholder="Select personnel" /></SelectTrigger>
+                <SelectContent className="max-h-72">
+                  {ownersForSelect(paymentForm.personnel_id).map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {personnelFullName(p)} · {personnelRoleLabel(p.role)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <div className="space-y-2 sm:col-span-2">
               <Label>Provider</Label>
               <Select value={paymentForm.provider} onValueChange={(v) => setPay('provider', v)}>
@@ -1247,71 +1525,63 @@ export default function AdminAccounts() {
     const locationParts = [acc.address, acc.city, acc.state, acc.zip].filter(Boolean);
     const fullAddress = locationParts.join(', ');
 
-    return (
-      <div className="space-y-8">
-        <div className="flex items-center justify-between">
-          <div className="space-y-1">
-            <div className="flex items-center gap-3">
-              <h2 className="text-3xl font-bold text-foreground">{platformInfo.label}</h2>
-              <Badge variant="secondary" className={statusColor[acc.status] || ''}>{acc.status.charAt(0).toUpperCase() + acc.status.slice(1)}</Badge>
-              {acc.verified_status && <Badge variant="outline" className="gap-1 text-emerald-700 border-emerald-300"><CheckCircle className="h-3 w-3" /> Verified</Badge>}
-            </div>
-            <div className="flex items-center gap-2">
-              <p className="text-lg text-muted-foreground">@{acc.username}</p>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                className="h-8 w-8 shrink-0"
-                onClick={() => void copyText(acc.username, 'Username')}
-                title="Copy username"
-              >
-                <Copy className="h-3.5 w-3.5 text-muted-foreground" />
-              </Button>
-            </div>
-            {acc.profile_title && <p className="text-base text-foreground/80">{acc.profile_title}</p>}
-            {formatAccountCreatedOn(acc.account_created_on) && (
-              <p className="text-xs text-muted-foreground">Account created {formatAccountCreatedOn(acc.account_created_on)}</p>
-            )}
-            <p className="text-xs text-muted-foreground">Added {new Date(acc.created_at).toLocaleString()}</p>
-          </div>
-          <div className="flex gap-2">
-            <Button size="sm" variant="outline" onClick={() => openEdit(acc)} className="gap-1.5"><Pencil className="h-3.5 w-3.5" />Edit</Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                setDeleteConfirm({
-                  kind: 'freelancing',
-                  id: acc.id,
-                  label: `${platformInfo.label} @${acc.username}`,
-                  navigateAfter: () => goToList(acc.platform),
-                })
-              }
-              className="gap-1.5 text-destructive hover:bg-destructive hover:text-destructive-foreground"
-            >
-              <Trash2 className="h-3.5 w-3.5" />Delete
-            </Button>
-          </div>
+    const accountActions = (
+      <div className="flex gap-2">
+        <Button size="sm" variant="outline" onClick={() => openEdit(acc)} className="gap-1.5"><Pencil className="h-3.5 w-3.5" />Edit</Button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            setDeleteConfirm({
+              kind: 'freelancing',
+              id: acc.id,
+              label: `${platformInfo.label} @${acc.username}`,
+              navigateAfter: () => goToList(acc.platform),
+            })
+          }
+          className="gap-1.5 text-destructive hover:bg-destructive hover:text-destructive-foreground"
+        >
+          <Trash2 className="h-3.5 w-3.5" />Delete
+        </Button>
+      </div>
+    );
+
+    const accountIdentity = (
+      <div className="space-y-1">
+        <div className="flex items-center gap-3">
+          <h2 className="text-3xl font-bold text-foreground">{platformInfo.label}</h2>
+          <Badge variant="secondary" className={statusColor[acc.status] || ''}>{acc.status.charAt(0).toUpperCase() + acc.status.slice(1)}</Badge>
+          {acc.verified_status && <Badge variant="outline" className="gap-1 text-emerald-700 border-emerald-300"><CheckCircle className="h-3 w-3" /> Verified</Badge>}
         </div>
-
-        {accFreelancer && (
-        <div className="flex flex-wrap items-center gap-2">
-          {acc.badge_status && BADGES[acc.badge_status] && <Badge variant="outline" className="gap-1.5 py-1"><Award className="h-3.5 w-3.5 text-amber-500" />{BADGES[acc.badge_status]}</Badge>}
-          {acc.job_success_score != null && <Badge variant="outline" className="gap-1.5 py-1"><Star className="h-3.5 w-3.5 text-amber-500" />{acc.job_success_score}% Success</Badge>}
-          {acc.working_hours && <Badge variant="outline" className="gap-1.5 py-1"><Clock className="h-3.5 w-3.5" />{acc.working_hours}</Badge>}
-          {acc.purchase_way && <Badge variant="outline" className="gap-1.5 py-1">{PURCHASE_WAY_OPTIONS.find(p => p.value === acc.purchase_way)?.label || acc.purchase_way}</Badge>}
+        <div className="flex items-center gap-2">
+          <p className="text-lg text-muted-foreground">@{acc.username}</p>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="h-8 w-8 shrink-0"
+            onClick={() => void copyText(acc.username, 'Username')}
+            title="Copy username"
+          >
+            <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+          </Button>
         </div>
+        {(acc.first_name || acc.last_name) && (
+          <p className="text-base text-foreground/80">{[acc.first_name, acc.last_name].filter(Boolean).join(' ')}</p>
         )}
-
-        {acc.status === 'disabled' && acc.disabled_at && (
-          <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 flex items-center gap-2">
-            <XCircle className="h-4 w-4 text-destructive" />
-            <p className="text-sm text-destructive">Account disabled on {new Date(acc.disabled_at).toLocaleDateString()}</p>
-          </div>
+        {acc.profile_title && <p className="text-base text-foreground/80">{acc.profile_title}</p>}
+        <p className="text-xs text-muted-foreground">Person: {personLabel(acc.personnel_id)}</p>
+        <ImportantNoteCard note={acc.important_note} />
+        {formatAccountCreatedOn(acc.account_created_on) && (
+          <p className="text-xs text-muted-foreground">Account created {formatAccountCreatedOn(acc.account_created_on)}</p>
         )}
+        <p className="text-xs text-muted-foreground">Added {new Date(acc.created_at).toLocaleString()}</p>
+      </div>
+    );
 
-        <Separator />
+    const detailSections = (
+      <>
+        {!accProfile && <Separator />}
 
         {accProfile && acc.account_photo_url && (
           <DetailSection icon={Image} title="Account photo">
@@ -1334,15 +1604,52 @@ export default function AdminAccounts() {
             </div>
           </DetailSection>
         )}
-        {acc.profile_overview && <DetailSection icon={Briefcase} title={accFreelancer ? 'Overview' : 'Description'}><p className="text-sm leading-relaxed text-foreground/80 whitespace-pre-line">{acc.profile_overview}</p></DetailSection>}
-        {accFreelancer && acc.skills && <DetailSection icon={Star} title="Skills"><div className="flex flex-wrap gap-2">{acc.skills.split(',').map((s, i) => <Badge key={i} variant="secondary" className="text-sm font-normal">{s.trim()}</Badge>)}</div></DetailSection>}
+        {acc.profile_overview && <DetailSection icon={Briefcase} title="Overview"><p className="text-sm leading-relaxed text-foreground/80 whitespace-pre-line">{acc.profile_overview}</p></DetailSection>}
+        {(accProfile || accFreelancer) && acc.skills && <DetailSection icon={Star} title="Skillset"><div className="flex flex-wrap gap-2">{acc.skills.split(',').map((s, i) => <Badge key={i} variant="secondary" className="text-sm font-normal">{s.trim()}</Badge>)}</div></DetailSection>}
+        {parseAccountUniversities(acc.universities_json).length > 0 && (
+          <DetailSection icon={GraduationCap} title="Universities">
+            {parseAccountUniversities(acc.universities_json).map((u, i) => (
+              <div key={`${u.name}-${i}`} className="mb-2 rounded bg-muted/30 p-2">
+                <p className="text-sm font-medium">{u.name || 'University'}</p>
+                <p className="text-xs text-muted-foreground">{[u.course, u.level, u.graduate_date].filter(Boolean).join(' · ')}</p>
+              </div>
+            ))}
+          </DetailSection>
+        )}
+        {parseAccountWorkHistory(acc.work_history_json).length > 0 && (
+          <DetailSection icon={Briefcase} title="Working experience">
+            {parseAccountWorkHistory(acc.work_history_json).map((w, i) => (
+              <div key={`${w.title}-${i}`} className="mb-2 rounded bg-muted/30 p-2">
+                <p className="text-sm font-medium">{w.title || 'Role'}{w.company ? ` · ${w.company}` : ''}</p>
+                <p className="text-xs text-muted-foreground">{[w.start_date, w.end_date].filter(Boolean).join(' – ')}</p>
+                {w.overview ? <p className="text-sm text-foreground/80 whitespace-pre-line">{w.overview}</p> : null}
+              </div>
+            ))}
+          </DetailSection>
+        )}
+        {parseAccountProjectHistory(acc.project_history_json).length > 0 && (
+          <DetailSection icon={FolderKanban} title="Project history">
+            {parseAccountProjectHistory(acc.project_history_json).map((proj, i) => (
+              <div key={`${proj.name}-${i}`} className="mb-2 rounded bg-muted/30 p-2">
+                <p className="text-sm font-medium">{proj.name || 'Project'}{proj.role ? ` · ${proj.role}` : ''}</p>
+                <p className="text-xs text-muted-foreground">{[proj.start_date, proj.end_date].filter(Boolean).join(' – ')}</p>
+                {proj.description ? <p className="text-sm text-foreground/80 whitespace-pre-line">{proj.description}</p> : null}
+              </div>
+            ))}
+          </DetailSection>
+        )}
+        {acc.resume_url && (
+          <DetailSection icon={Briefcase} title="Resume">
+            <a href={acc.resume_url} target="_blank" rel="noopener noreferrer" className="text-sm text-primary hover:underline">View resume</a>
+          </DetailSection>
+        )}
         {accFreelancer && acc.employment_history && <DetailSection icon={Briefcase} title="Employment History"><p className="text-sm leading-relaxed text-foreground/80 whitespace-pre-line">{acc.employment_history}</p></DetailSection>}
         {accFreelancer && acc.achievements && <DetailSection icon={Trophy} title="Achievements"><p className="text-sm leading-relaxed text-foreground/80 whitespace-pre-line">{acc.achievements}</p></DetailSection>}
         {accFreelancer && acc.certifications && <DetailSection icon={GraduationCap} title="Certifications"><p className="text-sm leading-relaxed text-foreground/80 whitespace-pre-line">{acc.certifications}</p></DetailSection>}
         {accFreelancer && acc.recent_projects && <DetailSection icon={FolderKanban} title="Recent Projects"><p className="text-sm leading-relaxed text-foreground/80 whitespace-pre-line">{acc.recent_projects}</p></DetailSection>}
         {accFreelancer && acc.reviews && <DetailSection icon={MessageSquare} title="Reviews"><p className="text-sm leading-relaxed text-foreground/80 whitespace-pre-line">{acc.reviews}</p></DetailSection>}
 
-        <Separator />
+        {!accProfile && <Separator />}
 
         {(fullAddress || acc.timezone || (accFreelancer && acc.anydesk_id) || acc.country || acc.birthday || (accProfile && acc.ssn)) && (
           <DetailSection icon={MapPin} title={accFreelancer ? 'Location & Access' : 'Location'}>
@@ -1465,6 +1772,9 @@ export default function AdminAccounts() {
                 </Button>
               </div>
             )}
+            {accProfile && acc.linkedin_connection_status && (
+              <InfoRow label="LinkedIn connection" value={acc.linkedin_connection_status === 'connected' ? 'Connected' : 'Not connected'} />
+            )}
             {accProfile && acc.linkedin_url && (
               <div className="inline-flex items-center gap-1">
                 <a href={acc.linkedin_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
@@ -1579,20 +1889,45 @@ export default function AdminAccounts() {
         )}
 
         {acc.notes && (
-          <>
-            <Separator />
-            <div>
-              <div className="mb-1 flex items-center gap-2">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Notes</p>
-                <Button type="button" size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs" onClick={() => void copyText(acc.notes!, 'Notes')}>
-                  <Copy className="h-3 w-3" />
-                  Copy
-                </Button>
-              </div>
-              <p className="text-sm text-foreground/80 whitespace-pre-line">{acc.notes}</p>
+          <div>
+            {!accProfile && <Separator className="mb-8" />}
+            <div className="mb-1 flex items-center gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Notes</p>
+              <Button type="button" size="sm" variant="outline" className="h-7 gap-1 px-2 text-xs" onClick={() => void copyText(acc.notes!, 'Notes')}>
+                <Copy className="h-3 w-3" />
+                Copy
+              </Button>
             </div>
-          </>
+            <p className="text-sm text-foreground/80 whitespace-pre-line">{acc.notes}</p>
+          </div>
         )}
+      </>
+    );
+
+    return (
+      <div className="space-y-8">
+        <div className="flex items-center justify-between">
+          {accountIdentity}
+          {accountActions}
+        </div>
+
+        {accFreelancer && (
+        <div className="flex flex-wrap items-center gap-2">
+          {acc.badge_status && BADGES[acc.badge_status] && <Badge variant="outline" className="gap-1.5 py-1"><Award className="h-3.5 w-3.5 text-amber-500" />{BADGES[acc.badge_status]}</Badge>}
+          {acc.job_success_score != null && <Badge variant="outline" className="gap-1.5 py-1"><Star className="h-3.5 w-3.5 text-amber-500" />{acc.job_success_score}% Success</Badge>}
+          {acc.working_hours && <Badge variant="outline" className="gap-1.5 py-1"><Clock className="h-3.5 w-3.5" />{acc.working_hours}</Badge>}
+          {acc.purchase_way && <Badge variant="outline" className="gap-1.5 py-1">{PURCHASE_WAY_OPTIONS.find(p => p.value === acc.purchase_way)?.label || acc.purchase_way}</Badge>}
+        </div>
+        )}
+
+        {acc.status === 'disabled' && acc.disabled_at && (
+          <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 flex items-center gap-2">
+            <XCircle className="h-4 w-4 text-destructive" />
+            <p className="text-sm text-destructive">Account disabled on {new Date(acc.disabled_at).toLocaleDateString()}</p>
+          </div>
+        )}
+
+        {accProfile ? <ResumeDetailLayout>{detailSections}</ResumeDetailLayout> : <div className="space-y-8">{detailSections}</div>}
       </div>
     );
   };
@@ -1606,6 +1941,7 @@ export default function AdminAccounts() {
           <div>
             <h2 className="text-2xl font-bold text-foreground">{paymentProviderLabel(p.provider)}</h2>
             <p className="text-lg text-muted-foreground">{p.label}</p>
+            <p className="text-xs text-muted-foreground">Person: {personLabel(p.personnel_id)}</p>
             {formatAccountCreatedOn(p.account_created_on) && (
               <p className="text-xs text-muted-foreground">Account created {formatAccountCreatedOn(p.account_created_on)}</p>
             )}
@@ -1821,9 +2157,23 @@ export default function AdminAccounts() {
           ? 'Accounts & workspace'
           : accountHub === 'payment'
             ? 'Payment methods'
-            : '';
+            : accountHub === 'people'
+              ? 'By person'
+              : '';
 
   const showFreelanceWorkspaceChrome = accountHub === 'freelancing' || accountHub === 'ai' || accountHub === 'workspace';
+  const showPeopleHubChrome = accountHub === 'people';
+  const showAccountBrowseChrome = showFreelanceWorkspaceChrome || showPeopleHubChrome;
+  const selectedPersonName =
+    selectedPersonId === 'unassigned' ? 'Unassigned' : selectedPersonId ? personLabel(selectedPersonId) : '';
+  const peopleBrowseList = personnel.filter((p) => {
+    if (!isAccountOwnerRole(p.role)) return false;
+    const q = searchInput.trim().toLowerCase();
+    if (!q) return true;
+    return personnelFullName(p).toLowerCase().includes(q) || personnelRoleLabel(p.role).toLowerCase().includes(q);
+  });
+  const unassignedAccountCount = searchFiltered.filter((a) => !a.personnel_id).length
+    + paymentRecords.filter((p) => !p.personnel_id).length;
 
   return (
     <div className="space-y-6">
@@ -1836,16 +2186,17 @@ export default function AdminAccounts() {
         <div>
             <h2 className="text-2xl font-semibold tracking-tight text-foreground">Manage accounts</h2>
             <p className="text-sm text-muted-foreground">
-              {accountHub === 'categories' && 'Choose a category: freelancing marketplaces, AI training platforms, workspace tools, or payment payout accounts.'}
+              {accountHub === 'categories' && 'Choose a category: freelancing marketplaces, AI training platforms, workspace tools, payment payout accounts, or browse by person.'}
               {accountHub === 'freelancing' && 'Marketplace profiles (Upwork, Fiverr, etc.). Fields adapt to freelancing vs workspace when you add an account.'}
               {accountHub === 'ai' && 'AI training platforms (AfterQuery, Alignerr, Handshake, Snorkel, and others from aitraining.jobs).'}
               {accountHub === 'workspace' && 'Email, chat, GitHub, storage, and other non-marketplace accounts.'}
               {accountHub === 'payment' && 'PayPal, Payoneer, Wise, crypto, bank rails. Passwords are not stored—use credentials note for vault references.'}
+              {accountHub === 'people' && `Accounts are created from ${ACCOUNT_OWNER_ROLE_HINT}. Open a person to see all of their accounts together.`}
             </p>
         </div>
           {accountHub !== 'categories' &&
             ((accountHub === 'payment' && paymentView === 'list') ||
-              (showFreelanceWorkspaceChrome && view !== 'detail')) && (
+              (showAccountBrowseChrome && view !== 'detail')) && (
               <ModuleSearchBar
                 value={searchInput}
                 onChange={setSearchInput}
@@ -1861,10 +2212,16 @@ export default function AdminAccounts() {
               Add payment account
             </Button>
           )}
-          {showFreelanceWorkspaceChrome && (
+          {showAccountBrowseChrome && view !== 'detail' && (
             <Button onClick={() => openCreate(selectedPlatform || undefined)} className="gap-2">
               <Plus className="h-4 w-4" />
               Add account
+            </Button>
+          )}
+          {showPeopleHubChrome && selectedPersonId && view !== 'detail' && (
+            <Button onClick={openPaymentCreate} variant="outline" className="gap-2">
+              <Plus className="h-4 w-4" />
+              Add payment account
             </Button>
           )}
         </div>
@@ -1903,8 +2260,33 @@ export default function AdminAccounts() {
           ) : (
             <>
               <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
-              <span className="text-foreground font-medium">{hubTitle}</span>
-              {(view === 'list' || view === 'detail') && (
+              {accountHub === 'people' && selectedPersonId ? (
+                <button type="button" onClick={goToPeopleList} className="text-primary hover:underline font-medium">
+                  {hubTitle}
+                </button>
+              ) : (
+                <span className="text-foreground font-medium">{hubTitle}</span>
+              )}
+              {accountHub === 'people' && selectedPersonId && (
+                <>
+                  <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                  {view === 'detail' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setView('list');
+                        setSelectedAccountId(null);
+                      }}
+                      className="text-primary hover:underline font-medium"
+                    >
+                      {selectedPersonName}
+                    </button>
+                  ) : (
+                    <span className="text-foreground font-medium">{selectedPersonName}</span>
+                  )}
+                </>
+              )}
+              {accountHub !== 'people' && (view === 'list' || view === 'detail') && (
                 <>
                   <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
                   <button type="button" onClick={goToPlatforms} className="text-primary hover:underline font-medium">
@@ -2004,12 +2386,157 @@ export default function AdminAccounts() {
               <p className="text-sm text-muted-foreground">Payout rails: PayPal, Wise, Payoneer, crypto, bank—managed here only.</p>
             </CardContent>
           </Card>
+          <Card
+            className="cursor-pointer transition-all hover:shadow-md hover:border-primary/35 border-teal-500/20"
+            onClick={enterPeopleHub}
+          >
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-600 text-white">
+                  <Users className="h-5 w-5" />
+                </div>
+                <CardTitle className="text-lg">By person</CardTitle>
+              </div>
+              <ChevronRight className="h-5 w-5 text-muted-foreground" />
+            </CardHeader>
+            <CardContent>
+              <p className="text-sm text-muted-foreground">Open a personnel record to see every freelancing, AI, workspace, and payment account they own.</p>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {accountHub === 'people' && !selectedPersonId && (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {peopleBrowseList.map((person) => {
+            const accountCount = accounts.filter((a) => a.personnel_id === person.id).length;
+            const paymentCount = paymentRecords.filter((p) => p.personnel_id === person.id).length;
+            return (
+              <Card
+                key={person.id}
+                className="cursor-pointer transition-all hover:shadow-md hover:border-primary/30"
+                onClick={() => {
+                  setSelectedPersonId(person.id);
+                  setView('platforms');
+                  setSelectedPlatform(null);
+                  setSelectedAccountId(null);
+                }}
+              >
+                <CardHeader className="flex flex-row items-center justify-between pb-2">
+                  <div>
+                    <CardTitle className="text-lg">{personnelFullName(person)}</CardTitle>
+                    <p className="text-sm text-muted-foreground">{personnelRoleLabel(person.role)}</p>
+                  </div>
+                  <ChevronRight className="h-5 w-5 text-muted-foreground" />
+                </CardHeader>
+                <CardContent>
+                  <p className="text-2xl font-bold text-foreground">{accountCount + paymentCount}</p>
+                  <p className="text-sm text-muted-foreground">{accountCount} accounts · {paymentCount} payment</p>
+                </CardContent>
+              </Card>
+            );
+          })}
+          {unassignedAccountCount > 0 && !searchInput.trim() && (
+            <Card
+              className="cursor-pointer transition-all hover:shadow-md hover:border-primary/30"
+              onClick={() => {
+                setSelectedPersonId('unassigned');
+                setView('platforms');
+                setSelectedPlatform(null);
+                setSelectedAccountId(null);
+              }}
+            >
+              <CardHeader className="flex flex-row items-center justify-between pb-2">
+                <CardTitle className="text-lg">Unassigned</CardTitle>
+                <ChevronRight className="h-5 w-5 text-muted-foreground" />
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-bold text-foreground">{unassignedAccountCount}</p>
+                <p className="text-sm text-muted-foreground">Existing accounts that still need a person</p>
+              </CardContent>
+            </Card>
+          )}
+          {peopleBrowseList.length === 0 && (
+            <Card>
+              <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+                <p className="text-lg font-medium text-foreground">{searchInput.trim() ? 'No matching people' : 'No account owners yet'}</p>
+                <p className="mt-1 text-sm text-muted-foreground">Add a real resident, developer, developer for job, or caller in Personnel, then create accounts from those records.</p>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {accountHub === 'people' && selectedPersonId && view === 'platforms' && (
+        <div className="space-y-6">
+          {accountsInCategory.length === 0 && paymentSearchFiltered.length === 0 ? (
+            <Card>
+              <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+                <p className="text-lg font-medium text-foreground">No accounts for {selectedPersonName}</p>
+                <Button onClick={() => openCreate()} variant="outline" className="mt-4 gap-2">
+                  <Plus className="h-4 w-4" />
+                  Add account
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              {platformList.length > 0 && (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {platformList.map(({ platform, info, count, activeCount }) => (
+                    <Card
+                      key={platform}
+                      className="cursor-pointer transition-all hover:shadow-md hover:border-primary/30"
+                      onClick={() => goToList(platform)}
+                    >
+                      <CardHeader className="flex flex-row items-center justify-between pb-2">
+                        <div className="flex items-center gap-3">
+                          <div className={cn('flex h-10 w-10 items-center justify-center rounded-lg text-lg text-white', info.color)}>
+                            {info.icon}
+                          </div>
+                          <CardTitle className="text-lg">{info.label}</CardTitle>
+                        </div>
+                        <ChevronRight className="h-5 w-5 text-muted-foreground" />
+                      </CardHeader>
+                      <CardContent>
+                        <p className="text-2xl font-bold text-foreground">{count}</p>
+                        <p className="text-sm text-muted-foreground">{activeCount} active</p>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              )}
+              {paymentSearchFiltered.length > 0 && (
+                <div className="space-y-3">
+                  <h3 className="text-lg font-semibold">Payment methods</h3>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {paymentSearchFiltered.map((p) => (
+                      <Card
+                        key={p.id}
+                        className="cursor-pointer transition-all hover:shadow-md hover:border-primary/30"
+                        onClick={() => {
+                          setAccountHub('payment');
+                          goToPaymentDetail(p.id);
+                        }}
+                      >
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-base font-medium">{paymentProviderLabel(p.provider)}</CardTitle>
+                          <p className="text-sm text-muted-foreground">{p.label}</p>
+                        </CardHeader>
+                      </Card>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 
       {/* Payment hub */}
       {accountHub === 'payment' && paymentView === 'list' && (
         <>
+          <div className="flex justify-end">{PersonFilterSelect}</div>
           {paymentSearchFiltered.length === 0 ? (
           <Card>
             <CardContent className="flex flex-col items-center justify-center py-12 text-center">
@@ -2036,6 +2563,7 @@ export default function AdminAccounts() {
                       {p.is_default && <Star className="h-4 w-4 fill-amber-400 text-amber-400" />}
                     </CardTitle>
                     <p className="text-sm text-muted-foreground">{p.label}</p>
+                    <p className="text-xs text-muted-foreground">Person: {personLabel(p.personnel_id)}</p>
                     <Badge variant={p.status === 'good' ? 'default' : 'secondary'} className="w-fit">
                       {p.status === 'good' ? 'Good' : 'Disabled'}
                     </Badge>
@@ -2057,6 +2585,7 @@ export default function AdminAccounts() {
       {/* Freelancing / workspace: platform grid + list + detail */}
       {showFreelanceWorkspaceChrome && view === 'platforms' && (
         <>
+          <div className="flex justify-end">{PersonFilterSelect}</div>
           {accountsInCategory.length === 0 ? (
             <Card>
               <CardContent className="flex flex-col items-center justify-center py-12 text-center">
@@ -2107,9 +2636,10 @@ export default function AdminAccounts() {
         </>
       )}
 
-      {showFreelanceWorkspaceChrome && view === 'list' && (
+      {(showFreelanceWorkspaceChrome || (showPeopleHubChrome && selectedPersonId && selectedPlatform)) && view === 'list' && (
         <div className="space-y-3">
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {showFreelanceWorkspaceChrome ? PersonFilterSelect : null}
             <Select value={listViewMode} onValueChange={(v) => setListViewMode(v as 'card' | 'list' | 'line' | 'table')}>
               <SelectTrigger className="w-[150px]"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -2120,8 +2650,21 @@ export default function AdminAccounts() {
               </SelectContent>
             </Select>
           </div>
-          <Button variant="ghost" size="sm" onClick={goToPlatforms} className="gap-2 text-muted-foreground">
-            <ArrowLeft className="h-4 w-4" /> Back to platforms
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              if (accountHub === 'people') {
+                setView('platforms');
+                setSelectedPlatform(null);
+                setSelectedAccountId(null);
+                return;
+              }
+              goToPlatforms();
+            }}
+            className="gap-2 text-muted-foreground"
+          >
+            <ArrowLeft className="h-4 w-4" /> Back to {accountHub === 'people' ? selectedPersonName : 'platforms'}
           </Button>
           {filteredAccounts.length === 0 ? (
             <Card>
@@ -2145,6 +2688,7 @@ export default function AdminAccounts() {
                 <div className="flex items-center gap-4 min-w-0">
                   <div>
                     <p className="font-medium text-foreground">@{acc.username}</p>
+                      <p className="text-xs text-muted-foreground">{personLabel(acc.personnel_id)}</p>
                       {acc.profile_title && (
                         <p className="text-sm text-muted-foreground truncate max-w-[300px]">{acc.profile_title}</p>
                       )}
@@ -2212,12 +2756,13 @@ export default function AdminAccounts() {
             <div className="overflow-x-auto rounded-lg border bg-card">
               <table className="min-w-full text-sm">
                 <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <tr><th className="px-3 py-2">Username</th><th className="px-3 py-2">Platform</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Score</th><th className="px-3 py-2 text-right">Actions</th></tr>
+                  <tr><th className="px-3 py-2">Username</th><th className="px-3 py-2">Person</th><th className="px-3 py-2">Platform</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Score</th><th className="px-3 py-2 text-right">Actions</th></tr>
                 </thead>
                 <tbody>
                   {filteredAccounts.map((acc) => (
                     <tr key={acc.id} className="border-t hover:bg-muted/30">
                       <td className="px-3 py-2 cursor-pointer font-medium" onClick={() => goToDetail(acc.id)}>@{acc.username}</td>
+                      <td className="px-3 py-2">{personLabel(acc.personnel_id)}</td>
                       <td className="px-3 py-2">{(PLATFORMS[acc.platform] || PLATFORMS.other).label}</td>
                       <td className="px-3 py-2">{acc.status}</td>
                       <td className="px-3 py-2">{acc.job_success_score != null ? `${acc.job_success_score}%` : '-'}</td>
@@ -2260,10 +2805,22 @@ export default function AdminAccounts() {
         </div>
       )}
 
-      {showFreelanceWorkspaceChrome && view === 'detail' && (
+      {showAccountBrowseChrome && view === 'detail' && (
         <>
-          <Button variant="ghost" size="sm" onClick={() => goToList(selectedPlatform!)} className="gap-2 text-muted-foreground">
-            <ArrowLeft className="h-4 w-4" /> Back to {platformLabel} accounts
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              if (accountHub === 'people' && !selectedPlatform) {
+                setView('platforms');
+                setSelectedAccountId(null);
+                return;
+              }
+              goToList(selectedPlatform!);
+            }}
+            className="gap-2 text-muted-foreground"
+          >
+            <ArrowLeft className="h-4 w-4" /> Back to {accountHub === 'people' && !selectedPlatform ? selectedPersonName : `${platformLabel} accounts`}
           </Button>
           {renderDetail()}
         </>
